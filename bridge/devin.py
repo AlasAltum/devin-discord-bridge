@@ -1,0 +1,199 @@
+"""Runs the Devin CLI: single-run lock, cancel, outbox files, model list."""
+
+import asyncio
+import fcntl
+import logging
+import os
+import re
+import shutil
+import signal
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .config import Settings
+from .text import strip_ansi
+
+log = logging.getLogger("bridge.devin")
+
+MAX_FILE_BYTES = 8 * 1024 * 1024
+MAX_FILES = 10
+PASSTHROUGH_TIMEOUT = 30
+
+_MODEL_LINE = re.compile(r"^\s+(\S+)\s+(.*?)\s*\[([^\]]*)\]\s*$")
+
+
+class RunnerError(Exception):
+    pass
+
+
+@dataclass
+class RunResult:
+    returncode: int | None = None
+    stdout: str = ""
+    stderr: str = ""
+    cancelled: bool = False
+    busy: bool = False
+    files: list[Path] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+
+
+def parse_models(text: str) -> list[tuple[str, str, bool]]:
+    """Return (slug, label, paid) for each model line of `devin models list`."""
+    models = []
+    for line in strip_ansi(text).splitlines():
+        if line.strip().startswith("aliases:"):
+            continue
+        m = _MODEL_LINE.match(line)
+        if m:
+            models.append((m.group(1), m.group(2), "$" in m.group(3)))
+    return models
+
+
+class Runner:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.who = ""
+        self.started_at = 0.0
+        self._busy = False
+        self._proc: asyncio.subprocess.Process | None = None
+        self._cancel_requested = False
+
+    @property
+    def busy(self) -> bool:
+        return self._busy
+
+    async def run(self, prompt: str, model: str, continue_session: bool, who: str) -> RunResult:
+        s = self.settings
+        fd = os.open(s.lock_file, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            detail = ""
+            if self._busy:
+                detail = f" (started {int(time.monotonic() - self.started_at)}s ago by {self.who})"
+            return RunResult(
+                busy=True,
+                stdout=f"BUSY: Devin is running another task{detail}. Try again when it finishes.",
+            )
+
+        proc = None
+        try:
+            self._busy = True
+            self.who = " ".join(who.split())
+            self.started_at = time.monotonic()
+            self._cancel_requested = False
+            files: list[Path] = []
+            skipped: list[str] = []
+
+            _empty_dir(s.outbox)
+            full_prompt = (
+                f"[Requested via Discord by {self.who}] {prompt}\n\n"
+                f"[System note] To send images or files back to the user, save them at the top "
+                f"level of {s.outbox} (absolute path) and mention their names in your answer."
+            )
+            argv = [
+                s.devin_bin, "--model", model,
+                "--permission-mode", "bypass",
+                "--respect-workspace-trust", "false",
+                *(["-c"] if continue_session else []),
+                "-p", full_prompt,
+            ]
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *argv,
+                    cwd=s.workdir,
+                    start_new_session=True,
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+            except OSError as e:
+                return RunResult(returncode=127, stderr=f"cannot start {s.devin_bin}: {e.strerror}")
+            self._proc = proc
+            out, err = await proc.communicate()
+            if not self._cancel_requested:
+                files, skipped = _collect_outbox(s.outbox)
+            log.info("devin exited with code %s", proc.returncode)
+            return RunResult(
+                returncode=proc.returncode,
+                stdout=strip_ansi(out.decode(errors="replace")).strip(),
+                stderr=strip_ansi(err.decode(errors="replace")).strip(),
+                cancelled=self._cancel_requested,
+                files=files,
+                skipped=skipped,
+            )
+        finally:
+            if proc is not None and proc.returncode is None:
+                _killpg(proc, signal.SIGKILL)
+            self._proc = None
+            self._busy = False
+            os.close(fd)  # closing the descriptor releases the flock
+
+    async def cancel(self) -> bool:
+        proc = self._proc
+        if proc is None or proc.returncode is not None:
+            return False
+        self._cancel_requested = True
+        _killpg(proc, signal.SIGTERM)
+        try:
+            await asyncio.wait_for(proc.wait(), 5)
+        except asyncio.TimeoutError:
+            _killpg(proc, signal.SIGKILL)
+            await proc.wait()
+        return True
+
+    async def passthrough(self, args: list[str]) -> str:
+        """Run `devin <args>` and return its combined output."""
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                self.settings.devin_bin, *args,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                start_new_session=True,
+            )
+        except OSError as e:
+            raise RunnerError(f"cannot start {self.settings.devin_bin}: {e.strerror}")
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), PASSTHROUGH_TIMEOUT)
+        except asyncio.TimeoutError:
+            _killpg(proc, signal.SIGKILL)
+            await proc.wait()
+            raise RunnerError(f"`devin {' '.join(args)}` timed out after {PASSTHROUGH_TIMEOUT}s")
+        text = strip_ansi(out.decode(errors="replace")).strip()
+        if proc.returncode != 0:
+            raise RunnerError(f"`devin {' '.join(args)}` exited with code {proc.returncode}: {text[-500:]}")
+        return text
+
+    async def list_models(self) -> list[tuple[str, str, bool]]:
+        return parse_models(await self.passthrough(["models", "list"]))
+
+
+def _killpg(proc: asyncio.subprocess.Process, sig: int) -> None:
+    try:
+        os.killpg(proc.pid, sig)
+    except ProcessLookupError:
+        pass
+
+
+def _empty_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    for entry in path.iterdir():
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
+        else:
+            entry.unlink(missing_ok=True)
+
+
+def _collect_outbox(path: Path) -> tuple[list[Path], list[str]]:
+    files, skipped = [], []
+    for entry in sorted(path.iterdir(), key=lambda p: p.name):
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        if entry.stat().st_size > MAX_FILE_BYTES or len(files) >= MAX_FILES:
+            skipped.append(entry.name)
+        else:
+            files.append(entry)
+    return files, skipped

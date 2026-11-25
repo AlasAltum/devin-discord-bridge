@@ -1,0 +1,165 @@
+"""Discord-free message handling: access checks, `!` commands, Devin prompts."""
+
+import logging
+import re
+import time
+
+from .config import Settings, State
+from .devin import Runner, RunnerError
+from .text import chunk_text, parse_command
+
+log = logging.getLogger("bridge.handler")
+
+SLUG = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+
+HELP = """Messages that are not commands are sent to Devin as a task.
+`!help` this list
+`!model` show the current model
+`!model <slug>` switch model (kept across restarts)
+`!models [filter]` list models, PAID ones are marked
+`!new` start a fresh Devin session for the next task
+`!status` show whether Devin is busy, model and session
+`!doctor` run `devin doctor`
+`!version` run `devin version`
+`!cancel` stop the running task"""
+
+
+class Handler:
+    def __init__(self, settings: Settings, state: State, runner: Runner):
+        self.settings = settings
+        self.state = state
+        self.runner = runner
+
+    async def handle(self, author_id, guild_id, channel_id, author_is_bot, display_name, text, reply):
+        s = self.settings
+        if author_is_bot:
+            return
+        if author_id not in s.allowed_user_ids:
+            log.info("ignored message from user %s (not allowed)", author_id)
+            return
+        if guild_id is not None:
+            if s.allowed_guild_ids and guild_id not in s.allowed_guild_ids:
+                return
+            if s.allowed_channel_ids and channel_id not in s.allowed_channel_ids:
+                return
+        if not text.strip():
+            return
+
+        command = parse_command(text)
+        if command is None:
+            await self._prompt(author_id, display_name, text.strip(), reply)
+            return
+        name, args = command
+        log.info("command %s from user %s", name, author_id)
+        await getattr(self, f"_cmd_{name}")(args, reply)
+
+    async def _say(self, reply, text: str):
+        for chunk in chunk_text(text):
+            await reply(chunk)
+
+    async def _prompt(self, author_id, display_name, prompt, reply):
+        log.info("prompt of %d chars from user %s", len(prompt), author_id)
+        st = self.state
+        result = await self.runner.run(prompt, st.model, st.continue_session, display_name)
+        if result.busy:
+            await reply(result.stdout)
+            return
+        if result.cancelled:
+            await reply("Cancelled.")
+            return
+        if result.returncode != 0:
+            msg = f"Devin exited with code {result.returncode}"
+            if result.stderr:
+                msg += "\n" + result.stderr[-1500:]
+            await reply(msg)
+            return
+        st.continue_session = True
+        st.save()
+        body = result.stdout or "(no output)"
+        if result.skipped:
+            body += "\n\nNot attached (over 8 MiB or more than 10 files): " + ", ".join(result.skipped)
+        chunks = chunk_text(body)
+        for i, chunk in enumerate(chunks):
+            last = i == len(chunks) - 1
+            await reply(chunk, result.files if last and result.files else None)
+
+    async def _cmd_help(self, args, reply):
+        await reply(HELP)
+
+    async def _cmd_model(self, args, reply):
+        st = self.state
+        if not args:
+            await reply(f"Current model: `{st.model}` (default from config: `{self.settings.default_model}`)")
+            return
+        slug = args[0].lower()
+        if not SLUG.match(slug):
+            await reply("Invalid model name. Use `!models` to see valid slugs.")
+            return
+        try:
+            models = await self.runner.list_models()
+        except RunnerError as e:
+            await reply(f"Cannot check the model list, model unchanged: {e}")
+            return
+        found = {m[0]: m for m in models}
+        if slug not in found:
+            await reply(f"Unknown model `{slug}`. Use `!models` to see valid slugs.")
+            return
+        st.model = slug
+        st.save()
+        msg = f"Model set to `{slug}`."
+        if found[slug][2]:
+            msg += " Warning: this model is PAID."
+        await reply(msg)
+
+    async def _cmd_models(self, args, reply):
+        try:
+            models = await self.runner.list_models()
+        except RunnerError as e:
+            await reply(f"Cannot list models: {e}")
+            return
+        needle = " ".join(args).lower()
+        lines = [
+            f"`{slug}` {label}{' PAID' if paid else ''}"
+            for slug, label, paid in models
+            if needle in slug.lower() or needle in label.lower()
+        ]
+        await self._say(reply, "\n".join(lines) or "No models match.")
+
+    async def _cmd_new(self, args, reply):
+        if self.runner.busy:
+            await reply("BUSY: cannot start a new session while a task is running. Use `!cancel` first.")
+            return
+        self.state.continue_session = False
+        self.state.save()
+        await reply("Next task starts a fresh session.")
+
+    async def _cmd_status(self, args, reply):
+        r, st = self.runner, self.state
+        if r.busy:
+            busy = f"yes, started {int(time.monotonic() - r.started_at)}s ago by {r.who}"
+        else:
+            busy = "no"
+        await reply(
+            f"Busy: {busy}\n"
+            f"Model: `{st.model}`\n"
+            f"Next task: {'continue session' if st.continue_session else 'new session'}\n"
+            f"Workdir: `{self.settings.workdir}`"
+        )
+
+    async def _passthrough(self, args, reply):
+        try:
+            out = await self.runner.passthrough(args)
+        except RunnerError as e:
+            await reply(str(e)[:1900])
+            return
+        await self._say(reply, out or "(no output)")
+
+    async def _cmd_doctor(self, args, reply):
+        await self._passthrough(["doctor"], reply)
+
+    async def _cmd_version(self, args, reply):
+        await self._passthrough(["version"], reply)
+
+    async def _cmd_cancel(self, args, reply):
+        if not await self.runner.cancel():
+            await reply("Nothing is running.")

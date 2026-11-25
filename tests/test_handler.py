@@ -1,0 +1,241 @@
+import asyncio
+from dataclasses import replace
+
+import pytest
+
+from bridge.handler import Handler
+
+
+class Replies:
+    def __init__(self):
+        self.items: list[tuple[str, list | None]] = []
+
+    async def __call__(self, text, files=None):
+        self.items.append((text, files))
+
+    @property
+    def texts(self):
+        return [t for t, _ in self.items]
+
+    @property
+    def joined(self):
+        return "\n".join(self.texts)
+
+
+def send(handler, text, *, user=1, guild=None, channel=100, bot=False, name="alice"):
+    replies = Replies()
+    asyncio.run(handler.handle(user, guild, channel, bot, name, text, replies))
+    return replies
+
+
+def test_unauthorized_user_gets_nothing_and_no_subprocess(make_handler, argv_log):
+    h = make_handler()
+    for text in ("do something", "!help", "!model", "!version", "!cancel"):
+        assert send(h, text, user=2).items == []
+    assert argv_log() is None
+
+
+def test_bot_author_ignored(make_handler, argv_log):
+    assert send(make_handler(), "hello", bot=True).items == []
+    assert argv_log() is None
+
+
+def test_blank_text_ignored(make_handler):
+    assert send(make_handler(), "   \n").items == []
+
+
+def test_guild_and_channel_filters(settings, make_handler):
+    h = make_handler(replace(settings, allowed_guild_ids=frozenset({10}), allowed_channel_ids=frozenset({100})))
+    assert send(h, "!help", guild=11, channel=100).items == []
+    assert send(h, "!help", guild=10, channel=101).items == []
+    assert send(h, "!help", guild=10, channel=100).items != []
+
+
+def test_dm_skips_guild_and_channel_filters(settings, make_handler):
+    h = make_handler(replace(settings, allowed_guild_ids=frozenset({10}), allowed_channel_ids=frozenset({100})))
+    assert send(h, "!help", guild=None, channel=555).items != []
+
+
+def test_help(make_handler):
+    out = send(make_handler(), "!help").joined
+    for name in ("!model", "!models", "!new", "!status", "!doctor", "!version", "!cancel"):
+        assert name in out
+
+
+def test_version_and_doctor(make_handler):
+    h = make_handler()
+    assert "devin 9.9.9-fake" in send(h, "!version").joined
+    assert "doctor: all fine" in send(h, "!doctor").joined
+
+
+def test_version_failure_reported(settings, make_handler):
+    h = make_handler(replace(settings, devin_bin="/nonexistent/devin"))
+    assert "cannot start" in send(h, "!version").joined
+
+
+def test_models_list_and_filter(make_handler):
+    h = make_handler()
+    out = send(h, "!models").joined
+    assert "`swe-2-1-high` SWE-2.1 High" in out and "PAID" in out
+    filtered = send(h, "!models claude").joined
+    assert "claude-sonnet" in filtered and "swe-2-1-high" not in filtered
+    assert "No models match" in send(h, "!models zzz").joined
+    high_line = [l for l in out.splitlines() if "swe-2-1-high" in l][0]
+    assert "PAID" not in high_line
+
+
+def test_model_show(make_handler):
+    out = send(make_handler(), "!model").joined
+    assert "swe-2-1-high" in out
+
+
+def test_model_set_persists_across_new_handler(make_handler):
+    h = make_handler()
+    assert "set to `claude-sonnet`" in send(h, "!model claude-sonnet").joined
+    fresh = make_handler()
+    assert fresh.state.model == "claude-sonnet"
+    assert "claude-sonnet" in send(fresh, "!model").joined
+
+
+def test_model_paid_warning(make_handler):
+    assert "PAID" in send(make_handler(), "!model swe-2-1-lightning").joined
+    assert "PAID" not in send(make_handler(), "!model swe-2-1-high").joined
+
+
+@pytest.mark.parametrize("slug", ["nope", "UPPER_!", "../x", "-flag"])
+def test_model_unknown_or_invalid_rejected(make_handler, slug):
+    h = make_handler()
+    out = send(h, f"!model {slug}").joined
+    assert "set to" not in out
+    assert h.state.model == "swe-2-1-high"
+    assert not h.settings.state_file.exists()
+
+
+def test_model_list_failure_leaves_model_unchanged(settings, make_handler):
+    h = make_handler(replace(settings, devin_bin="/nonexistent/devin"))
+    out = send(h, "!model claude-sonnet").joined
+    assert "model unchanged" in out and h.state.model == "swe-2-1-high"
+
+
+def test_prompt_runs_devin_and_flips_continue(make_handler, argv_log):
+    h = make_handler()
+    out = send(h, "fix the bug", name="alice")
+    assert out.texts == ["fake devin output"]
+    argv = argv_log()
+    assert "-c" not in argv and argv[1] == "swe-2-1-high"
+    assert "fix the bug" in argv[argv.index("-p") + 1]
+    assert h.state.continue_session is True
+    assert make_handler().state.continue_session is True
+    send(h, "again")
+    assert "-c" in argv_log()
+
+
+def test_new_resets_session(make_handler, argv_log):
+    h = make_handler()
+    send(h, "one")
+    assert "fresh session" in send(h, "!new").joined
+    assert make_handler().state.continue_session is False
+    send(h, "two")
+    assert "-c" not in argv_log()
+    assert h.state.continue_session is True
+
+
+def test_failed_run_does_not_set_continue(make_handler, monkeypatch):
+    monkeypatch.setenv("FAKE_DEVIN_EXIT", "3")
+    h = make_handler()
+    out = send(h, "x")
+    assert out.texts == ["Devin exited with code 3\nfake stderr"]
+    assert h.state.continue_session is False
+
+
+def test_failed_run_stderr_tail_limited(make_handler, monkeypatch, tmp_path):
+    h = make_handler()
+    from bridge.devin import RunResult
+
+    async def fake_run(*a, **k):
+        return RunResult(returncode=1, stderr="e" * 5000)
+
+    h.runner.run = fake_run
+    out = send(h, "x")
+    assert len(out.texts) == 1 and len(out.texts[0]) <= 2000
+    assert out.texts[0].startswith("Devin exited with code 1\n")
+
+
+def test_empty_output(make_handler, monkeypatch):
+    monkeypatch.setenv("FAKE_DEVIN_OUTPUT", "")
+    assert send(make_handler(), "x").texts == ["(no output)"]
+
+
+def test_long_output_is_chunked_and_files_on_last_chunk(make_handler, monkeypatch):
+    monkeypatch.setenv("FAKE_DEVIN_OUTPUT", "\n".join(["line " + "z" * 90] * 100))
+    monkeypatch.setenv("FAKE_DEVIN_OUTBOX_FILE", "result.png")
+    out = send(make_handler(), "x")
+    assert len(out.items) > 1
+    assert all(0 < len(t) <= 2000 for t in out.texts)
+    assert all(f is None for _, f in out.items[:-1])
+    last_files = out.items[-1][1]
+    assert [p.name for p in last_files] == ["result.png"]
+
+
+def test_busy_reply_and_new_refused_while_busy(make_handler, monkeypatch):
+    monkeypatch.setenv("FAKE_DEVIN_SLEEP", "1")
+    h = make_handler()
+
+    async def scenario():
+        first, second, new, status = Replies(), Replies(), Replies(), Replies()
+        t = asyncio.create_task(h.handle(1, None, 1, False, "alice", "slow task", first))
+        await asyncio.sleep(0.4)
+        await h.handle(1, None, 1, False, "bob", "another", second)
+        await h.handle(1, None, 1, False, "bob", "!new", new)
+        await h.handle(1, None, 1, False, "bob", "!status", status)
+        await t
+        return first, second, new, status
+
+    first, second, new, status = asyncio.run(scenario())
+    assert second.texts[0].startswith("BUSY:")
+    assert new.texts[0].startswith("BUSY:")
+    assert "Busy: yes" in status.joined and "alice" in status.joined
+    assert first.texts == ["fake devin output"]
+    assert h.state.continue_session is True  # `!new` did not reset it
+
+
+def test_status_idle(make_handler, settings):
+    out = send(make_handler(), "!status").joined
+    assert "Busy: no" in out and "swe-2-1-high" in out
+    assert "new session" in out and str(settings.workdir) in out
+
+
+def test_cancel_running_task(make_handler, monkeypatch):
+    monkeypatch.setenv("FAKE_DEVIN_SLEEP", "30")
+    h = make_handler()
+
+    async def scenario():
+        first, cancel = Replies(), Replies()
+        t = asyncio.create_task(h.handle(1, None, 1, False, "alice", "slow", first))
+        await asyncio.sleep(0.4)
+        await h.handle(1, None, 1, False, "alice", "!cancel", cancel)
+        await asyncio.wait_for(t, 10)
+        return first, cancel
+
+    first, cancel = asyncio.run(scenario())
+    assert first.texts == ["Cancelled."] and cancel.items == []
+    assert h.state.continue_session is False
+
+
+def test_cancel_when_idle(make_handler):
+    assert "Nothing is running" in send(make_handler(), "!cancel").joined
+
+
+def test_unknown_bang_command_is_a_prompt(make_handler, argv_log):
+    send(make_handler(), "!foo bar")
+    argv = argv_log()
+    assert "!foo bar" in argv[argv.index("-p") + 1]
+
+
+def test_prompt_text_not_logged(make_handler, caplog):
+    import logging
+
+    with caplog.at_level(logging.DEBUG):
+        send(make_handler(), "TOP-SECRET-PROMPT-TEXT")
+    assert "TOP-SECRET-PROMPT-TEXT" not in caplog.text
+    assert "22 chars" in caplog.text
