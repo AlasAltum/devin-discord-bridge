@@ -1,0 +1,10 @@
+.git
+.venv
+.agents
+tests
+bootstrap
+infra
+modules
+*.tfvars
+__pycache__
+task.md
