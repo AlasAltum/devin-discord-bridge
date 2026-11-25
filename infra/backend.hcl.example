@@ -1,0 +1,8 @@
+# Copy to backend.hcl (ignored by git), replace every REPLACE_ME, then run:
+#   terraform init -backend-config=backend.hcl
+bucket       = "REPLACE_ME" # state bucket created by ../bootstrap
+key          = "infra/terraform.tfstate"
+region       = "REPLACE_ME"
+profile      = "REPLACE_ME"
+encrypt      = true
+use_lockfile = true

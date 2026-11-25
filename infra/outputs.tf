@@ -1,0 +1,29 @@
+output "ecr_repository_url" {
+  description = "ECR repository to push the bridge image to."
+  value       = aws_ecr_repository.this.repository_url
+}
+
+output "cluster_name" {
+  description = "ECS cluster name."
+  value       = aws_ecs_cluster.this.name
+}
+
+output "service_names" {
+  description = "ECS service name per bot."
+  value       = { for k, m in module.bot : k => m.service_name }
+}
+
+output "log_group_names" {
+  description = "CloudWatch log group per bot."
+  value       = { for k, m in module.bot : k => m.log_group_name }
+}
+
+output "private_subnet_ids" {
+  description = "IDs of the private subnets the tasks run in."
+  value       = aws_subnet.private[*].id
+}
+
+output "nat_public_ip" {
+  description = "Public IPv4 address all bot traffic leaves from (for allow-lists)."
+  value       = aws_eip.nat.public_ip
+}

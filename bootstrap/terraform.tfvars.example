@@ -1,0 +1,10 @@
+# Copy to terraform.tfvars (ignored by git) and replace every REPLACE_ME.
+
+# Region examples: eu-west-1, us-east-1, ap-southeast-2
+aws_region = "REPLACE_ME"
+
+# AWS CLI named profile (see `aws configure list-profiles`).
+aws_profile = "REPLACE_ME"
+
+# Globally unique, 3-63 chars, lowercase letters, digits and hyphens.
+state_bucket_name = "REPLACE_ME"

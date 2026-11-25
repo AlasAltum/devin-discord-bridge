@@ -1,0 +1,137 @@
+variable "aws_region" {
+  description = "AWS region to deploy into, for example eu-west-1."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]$", var.aws_region))
+    error_message = "aws_region must look like eu-west-1 (REPLACE_ME is not valid)."
+  }
+}
+
+variable "aws_profile" {
+  description = "Name of the AWS CLI named profile Terraform uses."
+  type        = string
+
+  validation {
+    condition     = var.aws_profile != "" && var.aws_profile != "REPLACE_ME"
+    error_message = "aws_profile must be a non-empty AWS CLI profile name, not REPLACE_ME."
+  }
+}
+
+variable "name_prefix" {
+  description = "Prefix for every resource name. Also the ECR repository name."
+  type        = string
+  default     = "devin-bridge"
+}
+
+variable "vpc_cidr" {
+  description = "IPv4 CIDR of the VPC. Subnets are carved out as /24 blocks."
+  type        = string
+  default     = "10.20.0.0/16"
+}
+
+variable "az_count" {
+  description = "Number of availability zones (one public and one private subnet each)."
+  type        = number
+  default     = 2
+
+  validation {
+    condition     = var.az_count >= 1 && var.az_count <= 3
+    error_message = "az_count must be between 1 and 3."
+  }
+}
+
+variable "image_tag" {
+  description = "Tag of the bridge image in the ECR repository."
+  type        = string
+  default     = "latest"
+}
+
+variable "service_desired_count" {
+  description = "Tasks per bot. Use 0 for the first apply, before the image is pushed."
+  type        = number
+  default     = 1
+}
+
+variable "log_retention_days" {
+  description = "CloudWatch Logs retention in days."
+  type        = number
+  default     = 30
+}
+
+variable "secret_recovery_window_in_days" {
+  description = "Secrets Manager recovery window. 0 deletes immediately so a destroyed bot can be recreated."
+  type        = number
+  default     = 0
+}
+
+variable "devin_credential" {
+  description = "Devin credential: the windsurf_api_key value from credentials.toml. Shared by all bots."
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = var.devin_credential != "" && var.devin_credential != "REPLACE_ME"
+    error_message = "devin_credential must be set to the real credential, not empty or REPLACE_ME."
+  }
+}
+
+variable "discord_bot_tokens" {
+  description = "Discord bot token per bot, keyed by the same keys as var.bots."
+  type        = map(string)
+  sensitive   = true
+
+  validation {
+    condition = alltrue([
+      for k in keys(var.bots) :
+      contains(keys(var.discord_bot_tokens), k) && lookup(var.discord_bot_tokens, k, "") != "" && lookup(var.discord_bot_tokens, k, "") != "REPLACE_ME"
+    ])
+    error_message = "discord_bot_tokens needs a real token (not empty or REPLACE_ME) for every key of var.bots."
+  }
+}
+
+variable "github_tokens" {
+  description = "Optional GitHub token per bot (private repositories or pushing), keyed by the same keys as var.bots."
+  type        = map(string)
+  sensitive   = true
+  default     = {}
+}
+
+variable "bots" {
+  description = "Bots to deploy, keyed by a short name. Each entry gets its own service, secrets and EFS file system."
+  type = map(object({
+    repo_url            = string
+    allowed_user_ids    = list(string)
+    devin_model         = optional(string, "swe-2-1-high")
+    allowed_guild_ids   = optional(list(string), [])
+    allowed_channel_ids = optional(list(string), [])
+    cpu                 = optional(number, 1024)
+    memory              = optional(number, 4096)
+  }))
+
+  validation {
+    condition     = length(var.bots) >= 1
+    error_message = "Define at least one bot."
+  }
+
+  validation {
+    condition     = alltrue([for k in keys(var.bots) : can(regex("^[a-z0-9-]{1,20}$", k))])
+    error_message = "Bot keys must be 1-20 characters: lowercase letters, digits and hyphens."
+  }
+
+  validation {
+    condition = alltrue([
+      for b in values(var.bots) :
+      startswith(b.repo_url, "https://") && !strcontains(b.repo_url, "@")
+    ])
+    error_message = "repo_url must start with https:// and must not contain '@' (no embedded credentials; use github_tokens instead)."
+  }
+
+  validation {
+    condition = alltrue([
+      for b in values(var.bots) :
+      length(b.allowed_user_ids) > 0 && alltrue([for id in b.allowed_user_ids : can(regex("^[0-9]+$", id))])
+    ])
+    error_message = "allowed_user_ids must be a non-empty list of numeric Discord user IDs."
+  }
+}
