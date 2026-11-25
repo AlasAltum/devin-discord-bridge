@@ -90,3 +90,15 @@ variable "secret_recovery_window_in_days" {
   description = "Secrets Manager recovery window in days (0 deletes immediately)."
   type        = number
 }
+
+variable "task_role_managed_policy_arns" {
+  description = "IAM managed policy ARNs attached to the task role (what Devin and the bridge may do in AWS)."
+  type        = list(string)
+  default     = []
+}
+
+variable "task_role_inline_policy_json" {
+  description = "Optional extra inline IAM policy document (JSON) for the task role."
+  type        = string
+  default     = null
+}

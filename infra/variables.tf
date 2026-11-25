@@ -9,12 +9,13 @@ variable "aws_region" {
 }
 
 variable "aws_profile" {
-  description = "Name of the AWS CLI named profile Terraform uses."
+  description = "Optional AWS CLI named profile Terraform uses. Leave null to use the standard AWS credential chain (instance or CI role, SSO session, AWS_* environment variables)."
   type        = string
+  default     = null
 
   validation {
-    condition     = var.aws_profile != "" && var.aws_profile != "REPLACE_ME"
-    error_message = "aws_profile must be a non-empty AWS CLI profile name, not REPLACE_ME."
+    condition     = var.aws_profile == null || (var.aws_profile != "" && var.aws_profile != "REPLACE_ME")
+    error_message = "aws_profile must be null (unset) or a non-empty AWS CLI profile name, not REPLACE_ME."
   }
 }
 
@@ -107,6 +108,9 @@ variable "bots" {
     allowed_channel_ids = optional(list(string), [])
     cpu                 = optional(number, 1024)
     memory              = optional(number, 4096)
+
+    task_role_managed_policy_arns = optional(list(string), [])
+    task_role_inline_policy_json  = optional(string)
   }))
 
   validation {
@@ -133,5 +137,22 @@ variable "bots" {
       length(b.allowed_user_ids) > 0 && alltrue([for id in b.allowed_user_ids : can(regex("^[0-9]+$", id))])
     ])
     error_message = "allowed_user_ids must be a non-empty list of numeric Discord user IDs."
+  }
+
+  validation {
+    condition = alltrue([
+      for b in values(var.bots) :
+      length(b.task_role_managed_policy_arns) <= 10 &&
+      alltrue([for a in b.task_role_managed_policy_arns : can(regex("^arn:aws[a-z-]*:iam::(aws|[0-9]{12}):policy/.+$", a))])
+    ])
+    error_message = "task_role_managed_policy_arns must hold at most 10 IAM managed policy ARNs, for example arn:aws:iam::aws:policy/ReadOnlyAccess."
+  }
+
+  validation {
+    condition = alltrue([
+      for b in values(var.bots) :
+      b.task_role_inline_policy_json == null || can(jsondecode(b.task_role_inline_policy_json))
+    ])
+    error_message = "task_role_inline_policy_json must be null or a valid JSON IAM policy document."
   }
 }

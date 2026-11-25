@@ -3,7 +3,7 @@
 
 provider "aws" {
   region  = var.aws_region
-  profile = var.aws_profile
+  profile = var.aws_profile # null: standard credential chain
 }
 
 resource "aws_s3_bucket" "state" {

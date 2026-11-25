@@ -208,8 +208,20 @@ resource "aws_iam_role_policy" "task" {
   policy = data.aws_iam_policy_document.task.json
 }
 
-# ---------------------------------------------------------------- ECS
+resource "aws_iam_role_policy_attachment" "task_extra" {
+  for_each   = toset(var.task_role_managed_policy_arns)
+  role       = aws_iam_role.task.name
+  policy_arn = each.value
+}
 
+resource "aws_iam_role_policy" "task_extra" {
+  count  = var.task_role_inline_policy_json == null ? 0 : 1
+  name   = "extra-inline"
+  role   = aws_iam_role.task.id
+  policy = var.task_role_inline_policy_json
+}
+
+# ---------------------------------------------------------------- ECS
 resource "aws_cloudwatch_log_group" "this" {
   name              = "/ecs/${var.name}"
   retention_in_days = var.log_retention_days

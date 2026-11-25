@@ -4,10 +4,33 @@ A template that connects a Discord bot to the Devin CLI. A message from an allow
 
 For the exact ordered bootstrap commands, see `AGENTS.md`.
 
+## What you must provide
+
+| Input | Secret? | Where it comes from | Where it goes | If missing |
+|---|---|---|---|---|
+| Discord bot token | yes | https://discord.com/developers/applications: New Application, Bot, enable the **Message Content** intent, Reset Token. Invite with scope `bot` and permissions View Channel, Send Messages, Attach Files, Read Message History (OAuth2 URL generator) | `discord_bot_tokens` map (key = bot key) in `infra/terraform.tfvars`, or `TF_VAR_discord_bot_tokens` (JSON map). Becomes `DISCORD_BOT_TOKEN` in the container | Variable validation rejects the configuration; without the intent the bot exits at startup |
+| Discord allowed user IDs | no | Discord: Settings, Advanced, Developer Mode on; right-click your name, Copy User ID | `bots.<key>.allowed_user_ids` (list of numeric strings). Optional `allowed_guild_ids` and `allowed_channel_ids` (server and channel IDs, copied the same way). Become `DISCORD_ALLOWED_USER_IDS`, `DISCORD_ALLOWED_GUILD_IDS`, `DISCORD_ALLOWED_CHANNEL_IDS` | Validation fails. An empty allow-list never starts: it fails closed |
+| Devin credential | yes | Run `devin auth login` on your machine, then copy the value of `windsurf_api_key` from `~/.local/share/devin/credentials.toml`. There is no standalone API key. Never paste it into Discord | `devin_credential` in `infra/terraform.tfvars`, or `TF_VAR_devin_credential`. Becomes `DEVIN_CREDENTIAL`, which the entrypoint writes to the credentials file | Validation fails; the container refuses to start without it |
+| AWS credentials of whoever runs Terraform | yes (never in files) | Terraform and the aws CLI use the standard AWS credential chain. Supported: an IAM role on the machine running Terraform (EC2 instance profile, CodeBuild, CI) with no profile and no keys; `aws sso login --profile <name>` plus `aws_profile`; or the `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` environment variables | Required `aws_region`, optional `aws_profile` (default `null`). Access keys are NOT put into Terraform files, NOT stored in the container and NOT needed by the bot at runtime | Terraform fails to authenticate |
+| Deployer permissions | n/a | The deployer principal needs VPC/EC2 networking, ECS, ECR, EFS, IAM roles and policies, Secrets Manager, CloudWatch Logs and S3 | n/a | `terraform apply` fails with AccessDenied |
+| State bucket name | no | Choose a globally unique name (3-63 characters: lowercase letters, digits, hyphens) | `state_bucket_name` in `bootstrap/terraform.tfvars`, then `bucket` in `bootstrap/backend.hcl` and `infra/backend.hcl` | Validation fails |
+| Name prefix, bot key, repository, model | no | Your choice. Bot key: 1-20 characters of `a-z0-9-`. Repository: an https URL without `@` | `name_prefix` (default `devin-bridge`); `bots.<key>.repo_url`; `bots.<key>.devin_model` (default `swe-2-1-high`) | `repo_url` has no default and fails validation; the container exits if the clone fails |
+| GitHub token (optional) | yes | Only for private repositories or pushing. A fine-grained token with Contents read (and write, to push) on that repository | `github_tokens` map (key = bot key) or `TF_VAR_github_tokens`. Becomes `GITHUB_TOKEN` | Public repositories work without it |
+| Local tools | no | Terraform >= 1.10, AWS CLI v2, Docker with buildx able to build `linux/arm64` (on macOS, `colima start`), Python >= 3.11 for `scripts/verify.sh`, Session Manager plugin for ECS Exec | n/a | `scripts/verify.sh` reports what is missing |
+
+Secrets in Terraform state: the Discord token and the Devin credential end up in the Terraform state. The state bucket is private, encrypted and versioned. Do not commit `terraform.tfvars` (git ignores it).
+
+Quickstart, in order (exact commands in `AGENTS.md`, "Bootstrap, in order"):
+1. `cp bootstrap/terraform.tfvars.example bootstrap/terraform.tfvars`, then set `aws_region` and `state_bucket_name`.
+2. `terraform -chdir=bootstrap init` and `apply`, then migrate its state into the bucket using `bootstrap/backend.hcl`.
+3. Copy `infra/terraform.tfvars.example` and `infra/backend.hcl.example`, set `aws_region`, `devin_credential`, `discord_bot_tokens` and `bots`, then `terraform -chdir=infra init -backend-config=backend.hcl`.
+4. `terraform -chdir=infra apply -var service_desired_count=0`, run `scripts/build-push.sh`, then `terraform -chdir=infra apply`.
+5. Send `!status` in Discord.
+
 ## Architecture
 
 ```
-Discord gateway  <---- outbound only ----  Fargate task (private subnet, no inbound)
+Discord gateway  <-- outbound websocket --  Fargate task (private subnet, no inbound)
                                              |  python -m bridge  +  devin CLI
                                              |-- EFS (per bot): /data = repo clone, state.json, HOME
                                              |-- Secrets Manager: bot token, Devin credential, GitHub token
@@ -16,13 +39,13 @@ Private subnet ---- IPv4 ----> NAT gateway (public subnet) ---> Internet gateway
 Private subnet ---- IPv6 ----> egress-only internet gateway
 ```
 
-The VPC has IPv4 and IPv6. Public subnets route to the internet gateway. Private subnets use a NAT gateway for IPv4 and an egress-only gateway for IPv6. Discord uses an outbound websocket, so nothing listens on any port.
+The VPC has IPv4 and IPv6. Public subnets route to the internet gateway. Private subnets use a NAT gateway for IPv4 and an egress-only gateway for IPv6. The bot keeps an outbound websocket connection to the Discord gateway (it is not an inbound webhook and not HTTP polling). Nothing listens on any port: there is no SSH, no load balancer, no public IP and no inbound security group rule, so neither the bridge nor the Devin CLI is reachable from the internet. Operators connect with ECS Exec (see "Connecting with SSM").
 
 ## Security
 
 - Devin runs with all tools auto-approved (`--permission-mode bypass`). Every Discord user in the allow-list has code execution inside the container, with access to the repository, the Devin credential and the GitHub token if set. Only allow-list people you trust like that.
 - The allow-list fails closed: an empty or missing `DISCORD_ALLOWED_USER_IDS` stops the bot at startup. Messages from other users are ignored.
-- The task role is minimal: ECS Exec channel access and mounting its own EFS file system. Security groups have no ingress rules.
+- The task role is minimal by default: ECS Exec channel access and mounting its own EFS file system. Anything you add with `task_role_managed_policy_arns` or `task_role_inline_policy_json` is available to every allow-listed user (see "IAM permissions of the agent"). Security groups have no ingress rules.
 - Do not paste secrets in Discord.
 - The Devin credential is the session token `windsurf_api_key` from `~/.local/share/devin/credentials.toml`. There is no standalone API key, and the `WINDSURF_API_KEY` environment variable is not honoured by `devin -p`. The container writes the credential file from `DEVIN_CREDENTIAL`.
 - Terraform state contains the secret values. Keep the state bucket private.
@@ -58,15 +81,60 @@ Commands start with `!` and are case-insensitive.
 - Model precedence: the Terraform `devin_model` (default `swe-2-1-high`) seeds the model on first start. After `!model <slug>` is used, the saved value in `/data/bridge/state.json` wins over Terraform.
 - Some models are paid. Check `!models` before switching, because `!model` warns for paid models but does not block them.
 
+## IAM permissions of the agent
+
+Three identities are involved:
+- Execution role: used by ECS to pull the image from ECR, write CloudWatch Logs and read this bot's secrets. Devin does not use it.
+- Task role: what the bridge and Devin can do in AWS. By default it holds only the SSM channel permissions for ECS Exec and access to the bot's own EFS file system. This is the part you can extend per bot.
+- Deployer credentials: the identity that runs Terraform (see "What you must provide"). Not available to the bot.
+
+CloudWatch Logs write, ECR pull and SSM channel permissions are already handled. A typical EC2 instance-profile checklist (SSM core, CloudWatch agent, image pull) needs nothing extra on Fargate. No AWS access keys are placed in the container.
+
+Default: no extra permissions. Devin runs with all tools auto-approved and every allow-listed Discord user can use whatever the task role allows. Recommendation:
+- If the agent needs to inspect AWS, add `arn:aws:iam::aws:policy/ReadOnlyAccess`, or a narrower read-only policy through `task_role_inline_policy_json`.
+- Never attach AdministratorAccess or policies with write, delete or IAM actions.
+- Scope inline policies to specific resources when possible.
+- Use one bot per trust level.
+
+Example for `infra/terraform.tfvars`:
+```hcl
+bots = {
+  example = {
+    repo_url                      = "https://github.com/OWNER/REPO.git"
+    allowed_user_ids              = ["123456789012345678"]
+    task_role_managed_policy_arns = ["arn:aws:iam::aws:policy/ReadOnlyAccess"]
+    task_role_inline_policy_json = jsonencode({
+      Version = "2012-10-17"
+      Statement = [{
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = ["arn:aws:s3:::EXAMPLE-BUCKET/*"]
+      }]
+    })
+  }
+}
+```
+`task_role_managed_policy_arns` takes at most 10 policy ARNs. The task role ARNs are in the `task_role_arns` output, so more policies can also be attached outside Terraform.
+
+## Connecting with SSM
+
+ECS Exec uses AWS Systems Manager Session Manager. The operator needs the Session Manager plugin for the aws CLI and the IAM permissions `ecs:ExecuteCommand`, `ecs:ListTasks` and `ecs:DescribeTasks`. The task role already has the SSM channel permissions. There is no SSH and no inbound path.
+```bash
+CLUSTER=$(terraform -chdir=infra output -raw cluster_name)
+TASK=$(aws ecs list-tasks --cluster "$CLUSTER" --service-name devin-bridge-<bot> --query 'taskArns[0]' --output text)
+aws ecs execute-command --cluster "$CLUSTER" --task "$TASK" --container bridge --interactive --command "/bin/bash"
+```
+Replace `devin-bridge` with `name_prefix` if you changed it.
+
 ## Cost
 
 Per bot: one Fargate task (default 1 vCPU, 4 GiB), one EFS file system, secrets and logs. Shared: one NAT gateway with an Elastic IP, billed hourly plus per GB, which is usually the largest fixed cost. Use `az_count = 1` to reduce subnets.
 
 ## Operations
 
-- Logs: `terraform -chdir=infra output -json log_group_names`, then `aws logs tail <group> --follow --profile <profile> --region <region>`.
-- Shell: ECS Exec, container name `bridge`, see step 8 of `AGENTS.md`. It needs the Session Manager plugin.
-- Updating Devin: Devin is installed when the image is built, so a newer Devin needs an uncached build. Run `docker builder prune -af`, then `AWS_PROFILE=<profile> AWS_REGION=<region> scripts/build-push.sh <ecr_repository_url> <cluster_name>`. The script pushes the image and forces a new deployment of every service.
+- Logs: `terraform -chdir=infra output -json log_group_names`, then `aws logs tail <group> --follow`.
+- Shell: ECS Exec, container name `bridge`, see "Connecting with SSM".
+- Updating Devin: Devin is installed when the image is built, so a newer Devin needs an uncached build. Run `docker builder prune -af`, then `AWS_REGION=<region> scripts/build-push.sh <ecr_repository_url> <cluster_name>`. The script pushes the image and forces a new deployment of every service.
 - Local checks: `scripts/verify.sh` (add `--docker` to build the image and run `scripts/smoke-test.sh`). No AWS calls.
 
 ## Teardown

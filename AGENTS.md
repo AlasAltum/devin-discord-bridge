@@ -8,7 +8,7 @@ Read `README.md` for architecture, security and commands. This file is the exact
 
 - terraform >= 1.10, aws CLI v2, docker with buildx (macOS: `colima start`), Python >= 3.11 (3.13 preferred) for `scripts/verify.sh`.
 - Session Manager plugin for the aws CLI (only for ECS Exec).
-- Values the USER supplies, never invented by the agent: AWS profile name, AWS region, a globally unique state bucket name, the repository URL (https) per bot, numeric Discord user IDs, one Discord bot token per bot, the Devin credential, optionally a GitHub token per bot.
+- Values the USER supplies, never invented by the agent: AWS region (and an AWS profile name only if a named profile is used), a globally unique state bucket name, the repository URL (https) per bot, numeric Discord user IDs, one Discord bot token per bot, the Devin credential, optionally a GitHub token per bot.
 - Discord: an application with a bot, the Message Content intent enabled, the bot invited to the server (see README, "Discord setup").
 - Devin credential: the value of `windsurf_api_key` in `~/.local/share/devin/credentials.toml`. The USER copies it. Agents must not open that file.
 
@@ -22,12 +22,13 @@ Read `README.md` for architecture, security and commands. This file is the exact
 
 ## Bootstrap, in order
 
-Replace `<profile>`, `<region>`, `<bucket>` with the user's values. Run from the repository root.
+Replace `<region>`, `<bucket>` (and `<profile>` if used) with the user's values. Run from the repository root.
+AWS authentication: Terraform and the aws CLI use the standard AWS credential chain. `aws_profile` is optional. With an IAM role on the machine running Terraform (EC2 instance profile, CodeBuild, CI) no profile and no keys are needed. Otherwise run `aws sso login --profile <profile>` and set `aws_profile`, or export `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`. Never write AWS keys into Terraform files. Export `AWS_REGION=<region>` and `AWS_DEFAULT_REGION=<region>` (and `AWS_PROFILE=<profile>` when a profile is used) so the aws CLI commands below need no flags.
 
 1. Fill the bootstrap variables.
    ```bash
    cp bootstrap/terraform.tfvars.example bootstrap/terraform.tfvars
-   # edit: aws_region, aws_profile, state_bucket_name
+   # edit: aws_region, state_bucket_name (aws_profile only if a named profile is used)
    ```
 2. Create the state bucket (local state).
    ```bash
@@ -38,15 +39,15 @@ Replace `<profile>`, `<region>`, `<bucket>` with the user's values. Run from the
    ```bash
    cp bootstrap/backend.tf.example bootstrap/backend.tf
    cp bootstrap/backend.hcl.example bootstrap/backend.hcl
-   # edit bootstrap/backend.hcl: bucket=<bucket>, region=<region>, profile=<profile>
+   # edit bootstrap/backend.hcl: bucket=<bucket>, region=<region> (uncomment profile only if used)
    terraform -chdir=bootstrap init -migrate-state -backend-config=backend.hcl
    ```
 4. Configure infra.
    ```bash
    cp infra/terraform.tfvars.example infra/terraform.tfvars
-   # edit: aws_region, aws_profile, devin_credential, discord_bot_tokens, bots (see variable table)
+   # edit: aws_region, devin_credential, discord_bot_tokens, bots (see variable table); aws_profile only if used
    cp infra/backend.hcl.example infra/backend.hcl
-   # edit infra/backend.hcl: bucket=<bucket>, region=<region>, profile=<profile>
+   # edit infra/backend.hcl: bucket=<bucket>, region=<region> (uncomment profile only if used)
    terraform -chdir=infra init -backend-config=backend.hcl
    ```
 5. First apply with no running tasks (the ECR repository is empty).
@@ -57,7 +58,7 @@ Replace `<profile>`, `<region>`, `<bucket>` with the user's values. Run from the
    ```bash
    REPO=$(terraform -chdir=infra output -raw ecr_repository_url)
    CLUSTER=$(terraform -chdir=infra output -raw cluster_name)
-   AWS_PROFILE=<profile> AWS_REGION=<region> scripts/build-push.sh "$REPO" "$CLUSTER"
+   AWS_REGION=<region> scripts/build-push.sh "$REPO" "$CLUSTER"
    ```
 7. Second apply starts the tasks (`service_desired_count` defaults to 1).
    ```bash
@@ -66,23 +67,23 @@ Replace `<profile>`, `<region>`, `<bucket>` with the user's values. Run from the
 8. Verify.
    ```bash
    terraform -chdir=infra output -json log_group_names     # {"<bot>": "/ecs/devin-bridge-<bot>"}
-   aws logs tail /ecs/devin-bridge-<bot> --follow --profile <profile> --region <region>
+   aws logs tail /ecs/devin-bridge-<bot> --follow
    ```
    In an allow-listed Discord channel (or DM) send `!status`; the bot replies with model, session and busy state.
-   Shell into the container:
+   Shell into the container (see "Connecting with SSM" below):
    ```bash
    TASK=$(aws ecs list-tasks --cluster "$CLUSTER" --service-name devin-bridge-<bot> \
-     --query 'taskArns[0]' --output text --profile <profile> --region <region>)
+     --query 'taskArns[0]' --output text)
    aws ecs execute-command --cluster "$CLUSTER" --task "$TASK" --container bridge \
-     --interactive --command "/bin/bash" --profile <profile> --region <region>
+     --interactive --command "/bin/bash"
    ```
 9. Add another bot: add a key to `bots` and the same key to `discord_bot_tokens` (and `github_tokens` if needed) in `infra/terraform.tfvars`, then `terraform -chdir=infra apply`. Each bot needs its own Discord application and token.
 10. Model: `bots.<key>.devin_model` (default `swe-2-1-high`) seeds the model on first start. After `!model <slug>` is used in Discord, the value saved on EFS (`/data/bridge/state.json`) wins over the Terraform value. To go back to the Terraform value, delete that file via ECS Exec and restart the service.
 11. Tear down, in this order:
     ```bash
     # a) remove images (the ECR repository has no force_delete)
-    IDS=$(aws ecr list-images --repository-name devin-bridge --query 'imageIds[*]' --output json --profile <profile> --region <region>)
-    aws ecr batch-delete-image --repository-name devin-bridge --image-ids "$IDS" --profile <profile> --region <region>
+    IDS=$(aws ecr list-images --repository-name devin-bridge --query 'imageIds[*]' --output json)
+    aws ecr batch-delete-image --repository-name devin-bridge --image-ids "$IDS"
     # b) destroy infra
     terraform -chdir=infra destroy
     # c) move bootstrap state back to local, then destroy the bucket
@@ -93,6 +94,14 @@ Replace `<profile>`, `<region>`, `<bucket>` with the user's values. Run from the
     ```
     If `name_prefix` was changed, use it instead of `devin-bridge` for the repository name.
 
+## Connecting with SSM
+
+Operators reach the running container with ECS Exec, which uses AWS Systems Manager Session Manager. It needs the Session Manager plugin for the aws CLI and the IAM permission `ecs:ExecuteCommand` (plus `ecs:ListTasks` and `ecs:DescribeTasks`) for the operator. The task role already carries the `ssmmessages:*Channel` permissions. There is no SSH, no open port, no load balancer, no public IP and no inbound security group rule: neither the bridge nor the Devin CLI is reachable from the internet. The bot keeps an outbound websocket connection to the Discord gateway (it is not an inbound webhook and not HTTP polling).
+```bash
+CLUSTER=$(terraform -chdir=infra output -raw cluster_name)
+TASK=$(aws ecs list-tasks --cluster "$CLUSTER" --service-name devin-bridge-<bot> --query 'taskArns[0]' --output text)
+aws ecs execute-command --cluster "$CLUSTER" --task "$TASK" --container bridge --interactive --command "/bin/bash"
+```
 ## Variables
 
 Bootstrap (`bootstrap/variables.tf`):
@@ -100,7 +109,7 @@ Bootstrap (`bootstrap/variables.tf`):
 | Variable | Default | Meaning |
 |---|---|---|
 | `aws_region` | none | Region of the state bucket |
-| `aws_profile` | none | AWS CLI named profile |
+| `aws_profile` | `null` | Optional AWS CLI named profile; unset uses the standard credential chain |
 | `state_bucket_name` | none | Globally unique S3 bucket name |
 | `force_destroy_state_bucket` | `false` | Set `true` only when tearing down |
 
@@ -109,7 +118,7 @@ Infra (`infra/variables.tf`):
 | Variable | Default | Meaning |
 |---|---|---|
 | `aws_region` | none | Region to deploy into |
-| `aws_profile` | none | AWS CLI named profile |
+| `aws_profile` | `null` | Optional AWS CLI named profile; unset uses the standard credential chain |
 | `name_prefix` | `devin-bridge` | Prefix of all names, also ECR repository and cluster name |
 | `vpc_cidr` | `10.20.0.0/16` | VPC IPv4 CIDR (an IPv6 block is assigned by AWS) |
 | `az_count` | `2` | Availability zones (1-3) |
@@ -122,9 +131,9 @@ Infra (`infra/variables.tf`):
 | `github_tokens` | `{}`, sensitive | Optional map: bot key to GitHub token |
 | `bots` | none | Map of bots, see below |
 
-`bots.<key>` (key: 1-20 chars of `a-z0-9-`): `repo_url` (https, no `@`), `allowed_user_ids` (list of numeric strings, non-empty), `devin_model` (`swe-2-1-high`), `allowed_guild_ids` (`[]`), `allowed_channel_ids` (`[]`), `cpu` (`1024`), `memory` (`4096`).
+`bots.<key>` (key: 1-20 chars of `a-z0-9-`): `repo_url` (https, no `@`), `allowed_user_ids` (list of numeric strings, non-empty), `devin_model` (`swe-2-1-high`), `allowed_guild_ids` (`[]`), `allowed_channel_ids` (`[]`), `cpu` (`1024`), `memory` (`4096`), `task_role_managed_policy_arns` (`[]`, at most 10 IAM managed policy ARNs attached to the task role), `task_role_inline_policy_json` (`null`, JSON policy document added inline to the task role). Both extend what Devin can do in AWS; the default is nothing extra. See README, "IAM permissions of the agent".
 
-Infra outputs: `ecr_repository_url`, `cluster_name`, `service_names`, `log_group_names`, `private_subnet_ids`, `nat_public_ip`. Bootstrap outputs: `state_bucket_name`, `state_bucket_arn`.
+Infra outputs: `ecr_repository_url`, `cluster_name`, `service_names`, `log_group_names`, `task_role_arns`, `private_subnet_ids`, `nat_public_ip`. Bootstrap outputs: `state_bucket_name`, `state_bucket_arn`.
 
 Container environment (set by Terraform, read by `docker/entrypoint.sh` and `bridge/config.py`):
 
@@ -143,6 +152,7 @@ Container environment (set by Terraform, read by `docker/entrypoint.sh` and `bri
 
 ## Conventions
 
+- Never put AWS access keys in Terraform files, the image, secrets or the container environment. The bot reaches AWS only through its ECS task role.
 - Run `scripts/verify.sh` before every commit (`scripts/verify.sh --docker` when `Dockerfile`, `docker/` or `bridge/` changed). It makes no AWS calls.
 - Do not run `terraform apply` or `destroy` from the build machine unless the user says so.
 - Updating Devin: see README, "Updating Devin".

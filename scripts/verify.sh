@@ -32,6 +32,34 @@ for root in bootstrap infra; do
   terraform -chdir="$root" init -backend=false -input=false >/dev/null
   terraform -chdir="$root" validate
 done
+echo "== terraform variable validation (infra/variables.tf, no AWS calls)"
+vdir=$(mktemp -d)
+trap 'rm -rf "$vdir"' EXIT
+cp infra/variables.tf "$vdir/"
+tf_var_check() { # tf_var_check <ok|fail> <bots json> [aws_profile]
+  local want="$1" out
+  local -a vars=(TF_VAR_aws_region=eu-west-1 TF_VAR_devin_credential=x
+    'TF_VAR_discord_bot_tokens={"a":"t"}' "TF_VAR_bots=$2")
+  if (($# >= 3)); then vars+=("TF_VAR_aws_profile=$3"); fi
+  # terraform console exits 0 even when a variable validation fails, so read its output.
+  out=$(echo 'keys(var.bots)' | env "${vars[@]}" terraform -chdir="$vdir" console 2>&1 || true)
+  if [[ "$want" == ok && "$out" == *"Error:"* ]] || [[ "$want" == fail && "$out" != *"Invalid value for variable"* ]]; then
+    echo "ERROR: variable validation: expected $want for: $2 ${3:+(profile '$3')}" >&2
+    echo "$out" >&2
+    exit 1
+  fi
+}
+base='"repo_url":"https://github.com/o/r.git","allowed_user_ids":["1"]'
+arn='arn:aws:iam::aws:policy/ReadOnlyAccess'
+tf_var_check ok "{\"a\":{$base}}"
+tf_var_check ok "{\"a\":{$base,\"task_role_managed_policy_arns\":[\"$arn\"],\"task_role_inline_policy_json\":\"{}\"}}"
+tf_var_check fail "{\"a\":{$base,\"task_role_managed_policy_arns\":[\"not-an-arn\"]}}"
+eleven=""
+for i in {1..11}; do eleven+="\"arn:aws:iam::aws:policy/P$i\","; done
+tf_var_check fail "{\"a\":{$base,\"task_role_managed_policy_arns\":[${eleven%,}]}}"
+tf_var_check fail "{\"a\":{$base,\"task_role_inline_policy_json\":\"{oops\"}}"
+tf_var_check ok "{\"a\":{$base}}" "some-profile"
+tf_var_check fail "{\"a\":{$base}}" ""
 echo "== bash -n"
 bash -n scripts/*.sh docker/entrypoint.sh
 

@@ -17,6 +17,9 @@ module "bot" {
   allowed_guild_ids   = each.value.allowed_guild_ids
   allowed_channel_ids = each.value.allowed_channel_ids
 
+  task_role_managed_policy_arns = each.value.task_role_managed_policy_arns
+  task_role_inline_policy_json  = each.value.task_role_inline_policy_json
+
   discord_bot_token = var.discord_bot_tokens[each.key]
   github_token      = lookup(var.github_tokens, each.key, "")
   devin_credential  = var.devin_credential

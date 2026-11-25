@@ -4,6 +4,7 @@
 bucket       = "REPLACE_ME" # same value as state_bucket_name
 key          = "bootstrap/terraform.tfstate"
 region       = "REPLACE_ME" # same value as aws_region
-profile      = "REPLACE_ME" # same value as aws_profile
+# Only when you use a named profile (same value as aws_profile); remove otherwise.
+# profile    = "REPLACE_ME"
 encrypt      = true
 use_lockfile = true

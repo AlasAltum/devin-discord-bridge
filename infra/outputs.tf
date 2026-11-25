@@ -18,6 +18,11 @@ output "log_group_names" {
   value       = { for k, m in module.bot : k => m.log_group_name }
 }
 
+output "task_role_arns" {
+  description = "ARN of the task role per bot, to attach more policies outside Terraform."
+  value       = { for k, m in module.bot : k => m.task_role_arn }
+}
+
 output "private_subnet_ids" {
   description = "IDs of the private subnets the tasks run in."
   value       = aws_subnet.private[*].id

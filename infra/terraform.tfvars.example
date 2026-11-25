@@ -3,7 +3,9 @@
 # (JSON map) / TF_VAR_github_tokens environment variables.
 
 aws_region  = "REPLACE_ME" # for example eu-west-1
-aws_profile = "REPLACE_ME"
+# Optional AWS CLI named profile. Leave it out when Terraform runs with an instance/CI
+# role, an SSO session or AWS_* environment variables. Never put access keys in this file.
+# aws_profile = "REPLACE_ME"
 
 # Value of windsurf_api_key from the Devin credentials file. Shared by all bots.
 devin_credential = "REPLACE_ME"
@@ -27,5 +29,17 @@ bots = {
     # allowed_channel_ids = []
     # cpu                 = 1024
     # memory              = 4096
+
+    # What Devin may do in AWS (task role). Default: nothing extra. See README,
+    # "IAM permissions of the agent". Never attach AdministratorAccess.
+    # task_role_managed_policy_arns = ["arn:aws:iam::aws:policy/ReadOnlyAccess"]
+    # task_role_inline_policy_json = jsonencode({
+    #   Version = "2012-10-17"
+    #   Statement = [{
+    #     Effect   = "Allow"
+    #     Action   = ["s3:GetObject"]
+    #     Resource = ["arn:aws:s3:::REPLACE_ME/*"]
+    #   }]
+    # })
   }
 }

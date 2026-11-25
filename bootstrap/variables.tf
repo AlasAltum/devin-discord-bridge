@@ -9,12 +9,13 @@ variable "aws_region" {
 }
 
 variable "aws_profile" {
-  description = "Name of the AWS CLI named profile Terraform uses."
+  description = "Optional AWS CLI named profile Terraform uses. Leave null to use the standard AWS credential chain (instance or CI role, SSO session, AWS_* environment variables)."
   type        = string
+  default     = null
 
   validation {
-    condition     = var.aws_profile != "" && var.aws_profile != "REPLACE_ME"
-    error_message = "aws_profile must be a non-empty AWS CLI profile name, not REPLACE_ME."
+    condition     = var.aws_profile == null || (var.aws_profile != "" && var.aws_profile != "REPLACE_ME")
+    error_message = "aws_profile must be null (unset) or a non-empty AWS CLI profile name, not REPLACE_ME."
   }
 }
 
