@@ -11,3 +11,4 @@ backend.hcl
 .env
 .env.*
 !.env.example
+colima/
