@@ -29,6 +29,8 @@ bots = {
     # allowed_channel_ids = []
     # cpu                 = 1024
     # memory              = 4096
+    # The !shell Discord command runs bash in the container. Set false to turn it off.
+    # enable_shell_command = true
 
     # What Devin may do in AWS (task role). Default: nothing extra. See README,
     # "IAM permissions of the agent". Never attach AdministratorAccess.

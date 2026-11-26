@@ -268,6 +268,7 @@ resource "aws_ecs_task_definition" "this" {
         { name = "DISCORD_ALLOWED_USER_IDS", value = join(",", var.allowed_user_ids) },
         { name = "DISCORD_ALLOWED_GUILD_IDS", value = join(",", var.allowed_guild_ids) },
         { name = "DISCORD_ALLOWED_CHANNEL_IDS", value = join(",", var.allowed_channel_ids) },
+        { name = "ENABLE_SHELL_COMMAND", value = tostring(var.enable_shell_command) },
       ]
 
       secrets = local.container_secrets

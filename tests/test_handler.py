@@ -239,3 +239,106 @@ def test_prompt_text_not_logged(make_handler, caplog):
         send(make_handler(), "TOP-SECRET-PROMPT-TEXT")
     assert "TOP-SECRET-PROMPT-TEXT" not in caplog.text
     assert "22 chars" in caplog.text
+
+
+def test_shell_runs_command(make_handler):
+    assert send(make_handler(), "!shell echo hi").texts == ["hi"]
+
+
+def test_shell_disabled(settings, make_handler, tmp_path, argv_log):
+    h = make_handler(replace(settings, enable_shell_command=False))
+    marker = tmp_path / "created"
+    out = send(h, f"!shell touch {marker}")
+    assert "disabled" in out.joined and "ENABLE_SHELL_COMMAND=false" in out.joined
+    assert not marker.exists() and argv_log() is None  # not run, not sent to Devin
+    assert "!shell" not in send(h, "!help").joined
+    assert "!shell" in send(make_handler(), "!help").joined
+
+
+def test_shell_unauthorized_gets_nothing(make_handler, tmp_path):
+    marker = tmp_path / "created"
+    assert send(make_handler(), f"!shell touch {marker}", user=2).items == []
+    assert not marker.exists()
+
+
+def test_shell_usage(make_handler):
+    assert send(make_handler(), "!shell").texts == ["Usage: !shell <command>"]
+    assert send(make_handler(), "!shell   ").texts == ["Usage: !shell <command>"]
+
+
+def test_shell_quotes_pipes_and_spacing_survive(make_handler):
+    assert send(make_handler(), "!shell printf '%s' \"a  b\" | wc -c").texts == ["4"]
+
+
+def test_shell_exit_code_marker(make_handler):
+    out = send(make_handler(), "!shell echo boom; exit 3")
+    assert out.texts == ["boom", "[exit code 3]"]
+
+
+def test_shell_no_output(make_handler):
+    assert send(make_handler(), "!shell true").texts == ["(no output)"]
+
+
+def test_shell_output_truncated_marker(settings, make_handler):
+    h = make_handler(replace(settings, shell_max_output=100))
+    out = send(h, "!shell head -c 10000 /dev/zero | tr '\\0' x")
+    assert out.texts == ["x" * 100, "[output truncated at 100 bytes]"]
+
+
+def test_shell_timeout_marker(settings, make_handler):
+    h = make_handler(replace(settings, shell_timeout=1))
+    out = send(h, "!shell echo start; sleep 30")
+    assert out.texts == ["start", "[timed out after 1s]"]
+
+
+def test_cancel_running_shell(make_handler):
+    h = make_handler()
+
+    async def scenario():
+        run, cancel = Replies(), Replies()
+        t = asyncio.create_task(h.handle(1, None, 1, False, "alice", "!shell sleep 30", run))
+        await asyncio.sleep(0.4)
+        await h.handle(1, None, 1, False, "alice", "!cancel", cancel)
+        await asyncio.wait_for(t, 10)
+        return run, cancel
+
+    run, cancel = asyncio.run(scenario())
+    assert run.texts[-1] == "Cancelled." and cancel.items == []
+
+
+def test_shell_not_busy_while_devin_runs(make_handler, monkeypatch):
+    monkeypatch.setenv("FAKE_DEVIN_SLEEP", "1")
+    h = make_handler()
+
+    async def scenario():
+        task_replies, shell_replies = Replies(), Replies()
+        t = asyncio.create_task(h.handle(1, None, 1, False, "alice", "slow task", task_replies))
+        await asyncio.sleep(0.4)
+        await h.handle(1, None, 1, False, "alice", "!shell echo hi", shell_replies)
+        await t
+        return task_replies, shell_replies
+
+    task_replies, shell_replies = asyncio.run(scenario())
+    assert shell_replies.texts == ["hi"] and task_replies.texts == ["fake devin output"]
+
+
+def test_two_concurrent_shell_commands_second_is_busy(make_handler):
+    h = make_handler()
+
+    async def scenario():
+        first, second = Replies(), Replies()
+        t = asyncio.create_task(h.handle(1, None, 1, False, "alice", "!shell sleep 0.6; echo one", first))
+        await asyncio.sleep(0.2)
+        await h.handle(1, None, 1, False, "alice", "!shell echo two", second)
+        await t
+        return first, second
+
+    first, second = asyncio.run(scenario())
+    assert second.texts[0].startswith("BUSY:") and first.texts == ["one"]
+
+
+def test_shell_command_text_not_logged(make_handler, caplog):
+    import logging
+    with caplog.at_level(logging.DEBUG):
+        send(make_handler(), "!shell echo TOP-SECRET-COMMAND-TEXT > /dev/null")
+    assert "TOP-SECRET-COMMAND-TEXT" not in caplog.text

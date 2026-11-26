@@ -2,7 +2,7 @@
 
 import re
 
-COMMANDS = {"help", "model", "models", "new", "status", "doctor", "version", "cancel"}
+COMMANDS = {"help", "model", "models", "new", "status", "doctor", "version", "cancel", "shell"}
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 
@@ -14,6 +14,12 @@ def parse_command(text: str) -> tuple[str, list[str]] | None:
     if name not in COMMANDS:
         return None
     return name, parts[1:]
+
+
+def command_rest(text: str) -> str:
+    """Text after the first token, with its original spacing and newlines."""
+    parts = text.strip().split(None, 1)
+    return parts[1].strip() if len(parts) > 1 else ""
 
 
 def chunk_text(text: str, limit: int = 2000) -> list[str]:

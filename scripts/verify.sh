@@ -41,9 +41,10 @@ tf_var_check() { # tf_var_check <ok|fail> <bots json> [aws_profile]
   local -a vars=(TF_VAR_aws_region=eu-west-1 TF_VAR_devin_credential=x
     'TF_VAR_discord_bot_tokens={"a":"t"}' "TF_VAR_bots=$2")
   if (($# >= 3)); then vars+=("TF_VAR_aws_profile=$3"); fi
+  # A validation failure reports "Invalid value for variable", a type error "Invalid value for input variable".
   # terraform console exits 0 even when a variable validation fails, so read its output.
   out=$(echo 'keys(var.bots)' | env "${vars[@]}" terraform -chdir="$vdir" console 2>&1 || true)
-  if [[ "$want" == ok && "$out" == *"Error:"* ]] || [[ "$want" == fail && "$out" != *"Invalid value for variable"* ]]; then
+  if [[ "$want" == ok && "$out" == *"Error:"* ]] || [[ "$want" == fail && "$out" != *"Invalid value for"* ]]; then
     echo "ERROR: variable validation: expected $want for: $2 ${3:+(profile '$3')}" >&2
     echo "$out" >&2
     exit 1
@@ -58,6 +59,8 @@ eleven=""
 for i in {1..11}; do eleven+="\"arn:aws:iam::aws:policy/P$i\","; done
 tf_var_check fail "{\"a\":{$base,\"task_role_managed_policy_arns\":[${eleven%,}]}}"
 tf_var_check fail "{\"a\":{$base,\"task_role_inline_policy_json\":\"{oops\"}}"
+tf_var_check ok "{\"a\":{$base,\"enable_shell_command\":false}}"
+tf_var_check fail "{\"a\":{$base,\"enable_shell_command\":\"maybe\"}}"
 tf_var_check ok "{\"a\":{$base}}" "some-profile"
 tf_var_check fail "{\"a\":{$base}}" ""
 echo "== bash -n"

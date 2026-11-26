@@ -6,7 +6,8 @@ import time
 
 from .config import Settings, State
 from .devin import Runner, RunnerError
-from .text import chunk_text, parse_command
+from .shell import ShellRunner
+from .text import chunk_text, command_rest, parse_command
 
 log = logging.getLogger("bridge.handler")
 
@@ -22,6 +23,7 @@ HELP = """Messages that are not commands are sent to Devin as a task.
 `!doctor` run `devin doctor`
 `!version` run `devin version`
 `!cancel` stop the running task"""
+HELP_SHELL = "\n`!shell <command>` run a shell command in the workdir (independent of Devin)"
 
 
 class Handler:
@@ -29,6 +31,7 @@ class Handler:
         self.settings = settings
         self.state = state
         self.runner = runner
+        self.shell = ShellRunner(settings)
 
     async def handle(self, author_id, guild_id, channel_id, author_is_bot, display_name, text, reply):
         s = self.settings
@@ -51,7 +54,10 @@ class Handler:
             return
         name, args = command
         log.info("command %s from user %s", name, author_id)
-        await getattr(self, f"_cmd_{name}")(args, reply)
+        if name == "shell":
+            await self._cmd_shell(command_rest(text), reply)
+        else:
+            await getattr(self, f"_cmd_{name}")(args, reply)
 
     async def _say(self, reply, text: str):
         for chunk in chunk_text(text):
@@ -84,7 +90,7 @@ class Handler:
             await reply(chunk, result.files if last and result.files else None)
 
     async def _cmd_help(self, args, reply):
-        await reply(HELP)
+        await reply(HELP + (HELP_SHELL if self.settings.enable_shell_command else ""))
 
     async def _cmd_model(self, args, reply):
         st = self.state
@@ -161,5 +167,29 @@ class Handler:
         await self._passthrough(["version"], reply)
 
     async def _cmd_cancel(self, args, reply):
-        if not await self.runner.cancel():
+        devin_stopped = await self.runner.cancel()
+        shell_stopped = await self.shell.cancel()
+        if not (devin_stopped or shell_stopped):
             await reply("Nothing is running.")
+
+    async def _cmd_shell(self, rest, reply):
+        s = self.settings
+        if not s.enable_shell_command:
+            await reply("The !shell command is disabled on this bot (ENABLE_SHELL_COMMAND=false).")
+            return
+        if not rest:
+            await reply("Usage: !shell <command>")
+            return
+        result = await self.shell.run(rest)
+        if result.busy:
+            await reply("BUSY: a shell command is already running. Wait for it or use `!cancel`.")
+            return
+        await self._say(reply, result.output or "(no output)")
+        if result.cancelled:
+            await reply("Cancelled.")
+        elif result.timed_out:
+            await reply(f"[timed out after {s.shell_timeout}s]")
+        elif result.returncode != 0:
+            await reply(f"[exit code {result.returncode}]")
+        if result.truncated:
+            await reply(f"[output truncated at {s.shell_max_output} bytes]")

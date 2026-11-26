@@ -19,6 +19,7 @@ module "bot" {
 
   task_role_managed_policy_arns = each.value.task_role_managed_policy_arns
   task_role_inline_policy_json  = each.value.task_role_inline_policy_json
+  enable_shell_command          = each.value.enable_shell_command
 
   discord_bot_token = var.discord_bot_tokens[each.key]
   github_token      = lookup(var.github_tokens, each.key, "")

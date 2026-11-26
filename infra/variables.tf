@@ -101,13 +101,14 @@ variable "github_tokens" {
 variable "bots" {
   description = "Bots to deploy, keyed by a short name. Each entry gets its own service, secrets and EFS file system."
   type = map(object({
-    repo_url            = string
-    allowed_user_ids    = list(string)
-    devin_model         = optional(string, "swe-2-1-high")
-    allowed_guild_ids   = optional(list(string), [])
-    allowed_channel_ids = optional(list(string), [])
-    cpu                 = optional(number, 1024)
-    memory              = optional(number, 4096)
+    repo_url             = string
+    allowed_user_ids     = list(string)
+    devin_model          = optional(string, "swe-2-1-high")
+    allowed_guild_ids    = optional(list(string), [])
+    allowed_channel_ids  = optional(list(string), [])
+    cpu                  = optional(number, 1024)
+    memory               = optional(number, 4096)
+    enable_shell_command = optional(bool, true)
 
     task_role_managed_policy_arns = optional(list(string), [])
     task_role_inline_policy_json  = optional(string)

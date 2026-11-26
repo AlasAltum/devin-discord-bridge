@@ -1,9 +1,9 @@
 import pytest
 
-from bridge.text import chunk_text, parse_command, strip_ansi
+from bridge.text import chunk_text, command_rest, parse_command, strip_ansi
 
 
-@pytest.mark.parametrize("name", ["help", "model", "models", "new", "status", "doctor", "version", "cancel"])
+@pytest.mark.parametrize("name", ["help", "model", "models", "new", "status", "doctor", "version", "cancel", "shell"])
 def test_known_commands(name):
     assert parse_command(f"!{name}") == (name, [])
 
@@ -56,3 +56,18 @@ def test_chunk_small_limit_never_exceeds():
 
 def test_strip_ansi():
     assert strip_ansi("\x1b[1;32mgreen\x1b[0m plain \x1b]0;title\x07end") == "green plain end"
+
+
+def test_shell_is_a_command():
+    assert parse_command("!shell ls -l")[0] == "shell"
+
+
+@pytest.mark.parametrize("text, rest", [
+    ("!shell echo hi", "echo hi"),
+    ("  !SHELL   printf '%s' \"a  b\" | wc -c  ", "printf '%s' \"a  b\" | wc -c"),
+    ("!shell a\nb", "a\nb"),
+    ("!shell", ""),
+    ("!shell   ", ""),
+])
+def test_command_rest_keeps_spacing(text, rest):
+    assert command_rest(text) == rest

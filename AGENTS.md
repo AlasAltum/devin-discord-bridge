@@ -131,7 +131,7 @@ Infra (`infra/variables.tf`):
 | `github_tokens` | `{}`, sensitive | Optional map: bot key to GitHub token |
 | `bots` | none | Map of bots, see below |
 
-`bots.<key>` (key: 1-20 chars of `a-z0-9-`): `repo_url` (https, no `@`), `allowed_user_ids` (list of numeric strings, non-empty), `devin_model` (`swe-2-1-high`), `allowed_guild_ids` (`[]`), `allowed_channel_ids` (`[]`), `cpu` (`1024`), `memory` (`4096`), `task_role_managed_policy_arns` (`[]`, at most 10 IAM managed policy ARNs attached to the task role), `task_role_inline_policy_json` (`null`, JSON policy document added inline to the task role). Both extend what Devin can do in AWS; the default is nothing extra. See README, "IAM permissions of the agent".
+`bots.<key>` (key: 1-20 chars of `a-z0-9-`): `repo_url` (https, no `@`), `allowed_user_ids` (list of numeric strings, non-empty), `devin_model` (`swe-2-1-high`), `allowed_guild_ids` (`[]`), `allowed_channel_ids` (`[]`), `cpu` (`1024`), `memory` (`4096`), `task_role_managed_policy_arns` (`[]`, at most 10 IAM managed policy ARNs attached to the task role), `task_role_inline_policy_json` (`null`, JSON policy document added inline to the task role), `enable_shell_command` (`true`, enables the `!shell` Discord command; set `false` to disable it). The two task role settings extend what Devin can do in AWS; the default is nothing extra. See README, "IAM permissions of the agent".
 
 Infra outputs: `ecr_repository_url`, `cluster_name`, `service_names`, `log_group_names`, `task_role_arns`, `private_subnet_ids`, `nat_public_ip`. Bootstrap outputs: `state_bucket_name`, `state_bucket_arn`.
 
@@ -144,6 +144,8 @@ Container environment (set by Terraform, read by `docker/entrypoint.sh` and `bri
 | `GITHUB_TOKEN` | no | Secrets Manager, only when a token is set |
 | `DISCORD_ALLOWED_USER_IDS` | yes, comma-separated digits | task definition |
 | `DISCORD_ALLOWED_GUILD_IDS`, `DISCORD_ALLOWED_CHANNEL_IDS` | no, comma-separated digits | task definition |
+| `ENABLE_SHELL_COMMAND` | no, `true` or `false`, default `true` | task definition (`bots.<key>.enable_shell_command`) |
+| `SHELL_TIMEOUT_SECONDS`, `SHELL_MAX_OUTPUT_BYTES` | no, defaults `120` (1-3600) and `20000` (1-1000000) | bridge only, not set by Terraform |
 | `REPO_URL` | yes | task definition |
 | `DEVIN_MODEL` | yes | task definition |
 | `DATA_DIR` (`/data`), `HOME` (`/data/home`) | yes | image |

@@ -14,6 +14,15 @@ class ConfigError(Exception):
     pass
 
 
+def _int_in_range(raw: str, default: int, low: int, high: int) -> int | None:
+    """Parse a decimal integer in [low, high]; the default if empty; None if invalid."""
+    if not raw:
+        return default
+    if not (raw.isascii() and raw.isdigit()) or not low <= int(raw) <= high:
+        return None
+    return int(raw)
+
+
 def _ids(raw: str) -> set[int] | None:
     """Parse a comma-separated list of digits; None if any item is not digits."""
     items = [i.strip() for i in raw.split(",") if i.strip()]
@@ -33,6 +42,9 @@ class Settings:
     data_dir: Path
     devin_bin: str = "devin"
     lock_file: str = "/tmp/devin-bridge.lock"
+    enable_shell_command: bool = True
+    shell_timeout: int = 120
+    shell_max_output: int = 20000
 
     @property
     def state_file(self) -> Path:
@@ -70,6 +82,15 @@ class Settings:
             else:
                 optional[name] = parsed
 
+        shell_flag = get("ENABLE_SHELL_COMMAND").lower()
+        if shell_flag not in ("", "true", "false"):
+            problems.append("ENABLE_SHELL_COMMAND must be true or false")
+        shell_timeout = _int_in_range(get("SHELL_TIMEOUT_SECONDS"), 120, 1, 3600)
+        if shell_timeout is None:
+            problems.append("SHELL_TIMEOUT_SECONDS must be an integer from 1 to 3600")
+        shell_max_output = _int_in_range(get("SHELL_MAX_OUTPUT_BYTES"), 20000, 1, 1000000)
+        if shell_max_output is None:
+            problems.append("SHELL_MAX_OUTPUT_BYTES must be an integer from 1 to 1000000")
         if problems:
             raise ConfigError("invalid configuration: " + "; ".join(problems))
 
@@ -83,6 +104,9 @@ class Settings:
             data_dir=Path(get("DATA_DIR")),
             devin_bin=get("DEVIN_BIN") or "devin",
             lock_file=get("LOCK_FILE") or "/tmp/devin-bridge.lock",
+            enable_shell_command=shell_flag != "false",
+            shell_timeout=shell_timeout,
+            shell_max_output=shell_max_output,
         )
 
 

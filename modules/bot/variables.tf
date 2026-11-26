@@ -97,6 +97,11 @@ variable "task_role_managed_policy_arns" {
   default     = []
 }
 
+variable "enable_shell_command" {
+  description = "Enable the !shell Discord command (becomes ENABLE_SHELL_COMMAND)."
+  type        = bool
+}
+
 variable "task_role_inline_policy_json" {
   description = "Optional extra inline IAM policy document (JSON) for the task role."
   type        = string

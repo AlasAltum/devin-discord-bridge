@@ -89,3 +89,33 @@ def test_atomic_save_leaves_no_temp_file(tmp_path):
     st.save()
     st.save()
     assert [p.name for p in path.parent.iterdir()] == ["state.json"]
+
+
+def test_shell_defaults():
+    s = Settings.from_env(GOOD)
+    assert (s.enable_shell_command, s.shell_timeout, s.shell_max_output) == (True, 120, 20000)
+
+
+@pytest.mark.parametrize("value, expected", [("true", True), ("TRUE", True), ("", True), ("false", False), ("FALSE", False), (" False ", False)])
+def test_enable_shell_command_values(value, expected):
+    assert Settings.from_env({**GOOD, "ENABLE_SHELL_COMMAND": value}).enable_shell_command is expected
+
+
+@pytest.mark.parametrize("value", ["maybe", "0", "yes", "1"])
+def test_enable_shell_command_invalid(value):
+    with pytest.raises(ConfigError, match="ENABLE_SHELL_COMMAND"):
+        Settings.from_env({**GOOD, "ENABLE_SHELL_COMMAND": value})
+
+
+def test_shell_limits_parsed():
+    s = Settings.from_env({**GOOD, "SHELL_TIMEOUT_SECONDS": "3600", "SHELL_MAX_OUTPUT_BYTES": "1"})
+    assert (s.shell_timeout, s.shell_max_output) == (3600, 1)
+    s = Settings.from_env({**GOOD, "SHELL_TIMEOUT_SECONDS": "1", "SHELL_MAX_OUTPUT_BYTES": "1000000"})
+    assert (s.shell_timeout, s.shell_max_output) == (1, 1000000)
+
+
+@pytest.mark.parametrize("name", ["SHELL_TIMEOUT_SECONDS", "SHELL_MAX_OUTPUT_BYTES"])
+@pytest.mark.parametrize("value", ["0", "abc", "-1", "1.5", "3600000000"])
+def test_shell_limits_invalid(name, value):
+    with pytest.raises(ConfigError, match=name):
+        Settings.from_env({**GOOD, name: value})

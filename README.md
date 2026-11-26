@@ -14,7 +14,7 @@ For the exact ordered bootstrap commands, see `AGENTS.md`.
 | AWS credentials of whoever runs Terraform | yes (never in files) | Terraform and the aws CLI use the standard AWS credential chain. Supported: an IAM role on the machine running Terraform (EC2 instance profile, CodeBuild, CI) with no profile and no keys; `aws sso login --profile <name>` plus `aws_profile`; or the `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` environment variables | Required `aws_region`, optional `aws_profile` (default `null`). Access keys are NOT put into Terraform files, NOT stored in the container and NOT needed by the bot at runtime | Terraform fails to authenticate |
 | Deployer permissions | n/a | The deployer principal needs VPC/EC2 networking, ECS, ECR, EFS, IAM roles and policies, Secrets Manager, CloudWatch Logs and S3 | n/a | `terraform apply` fails with AccessDenied |
 | State bucket name | no | Choose a globally unique name (3-63 characters: lowercase letters, digits, hyphens) | `state_bucket_name` in `bootstrap/terraform.tfvars`, then `bucket` in `bootstrap/backend.hcl` and `infra/backend.hcl` | Validation fails |
-| Name prefix, bot key, repository, model | no | Your choice. Bot key: 1-20 characters of `a-z0-9-`. Repository: an https URL without `@` | `name_prefix` (default `devin-bridge`); `bots.<key>.repo_url`; `bots.<key>.devin_model` (default `swe-2-1-high`) | `repo_url` has no default and fails validation; the container exits if the clone fails |
+| Name prefix, bot key, repository, model | no | Your choice. Bot key: 1-20 characters of `a-z0-9-`. Repository: an https URL without `@` | `name_prefix` (default `devin-bridge`); `bots.<key>.repo_url`; `bots.<key>.devin_model` (default `swe-2-1-high`). Optional per-bot switch `bots.<key>.enable_shell_command` (default `true`, no secret; becomes `ENABLE_SHELL_COMMAND`) | `repo_url` has no default and fails validation; the container exits if the clone fails |
 | GitHub token (optional) | yes | Only for private repositories or pushing. A fine-grained token with Contents read (and write, to push) on that repository | `github_tokens` map (key = bot key) or `TF_VAR_github_tokens`. Becomes `GITHUB_TOKEN` | Public repositories work without it |
 | Local tools | no | Terraform >= 1.10, AWS CLI v2, Docker with buildx able to build `linux/arm64` (on macOS, `colima start`), Python >= 3.11 for `scripts/verify.sh`, Session Manager plugin for ECS Exec | n/a | `scripts/verify.sh` reports what is missing |
 
@@ -44,6 +44,7 @@ The VPC has IPv4 and IPv6. Public subnets route to the internet gateway. Private
 ## Security
 
 - Devin runs with all tools auto-approved (`--permission-mode bypass`). Every Discord user in the allow-list has code execution inside the container, with access to the repository, the Devin credential and the GitHub token if set. Only allow-list people you trust like that.
+- `!shell` gives allow-listed users a shell in the container with no model in between. Devin already runs with all tools auto-approved, so they already have code execution, but if you do not want that, set `enable_shell_command = false` for the bot.
 - The allow-list fails closed: an empty or missing `DISCORD_ALLOWED_USER_IDS` stops the bot at startup. Messages from other users are ignored.
 - The task role is minimal by default: ECS Exec channel access and mounting its own EFS file system. Anything you add with `task_role_managed_policy_arns` or `task_role_inline_policy_json` is available to every allow-listed user (see "IAM permissions of the agent"). Security groups have no ingress rules.
 - Do not paste secrets in Discord.
@@ -73,13 +74,24 @@ Commands start with `!` and are case-insensitive.
 | `!status` | Busy state, model and session |
 | `!doctor` | Run `devin doctor` |
 | `!version` | Run `devin version` |
-| `!cancel` | Stop the running task |
+| `!cancel` | Stop the running task and the running `!shell` command |
+| `!shell <command>` | Run a shell command in the repository directory (see "Shell command"). Only listed when enabled |
 
 - Any other message, including an unknown `!foo`, is sent to Devin as a task. Replies longer than 2000 characters are split.
 - Only one task runs at a time. A second one gets a reply starting with `BUSY:`.
 - Files Devin saves in the outbox (`/data/outbox`) are attached to the reply: top-level regular files up to 8 MiB, at most 10 per message. Larger files are named in the text.
 - Model precedence: the Terraform `devin_model` (default `swe-2-1-high`) seeds the model on first start. After `!model <slug>` is used, the saved value in `/data/bridge/state.json` wins over Terraform.
 - Some models are paid. Check `!models` before switching, because `!model` warns for paid models but does not block them.
+
+### Shell command
+
+`!shell <command>` runs `bash -c "<command>"` in `/data/workspace/repo` as the container user (uid 1000) inside the Fargate container. It is not an EC2 instance. Quotes, pipes and newlines in the command are passed unchanged, and the combined stdout and stderr is the reply.
+
+- It does not use the Devin lock, so it can run while Devin works. Only one `!shell` command runs at a time, a second one gets `BUSY:`. Concurrent edits of the same files are your responsibility.
+- Limits: 120 seconds and 20000 bytes of output, overridable with the bridge environment variables `SHELL_TIMEOUT_SECONDS` (1-3600) and `SHELL_MAX_OUTPUT_BYTES` (1-1000000). The reply ends with `[timed out after Ns]`, `[output truncated at N bytes]` or, for a non-zero exit, `[exit code N]`.
+- `!cancel` stops it. The same allow-list as for every other message applies.
+- The command inherits the container environment, including the Discord, Devin and GitHub secrets. The bridge never logs the command text.
+- Switch: `bots.<key>.enable_shell_command = false` in `infra/terraform.tfvars` sets `ENABLE_SHELL_COMMAND=false`. The command then answers that it is disabled, runs nothing, is not forwarded to Devin and is absent from `!help`. Values other than `true` or `false` stop the bot at startup.
 
 ## IAM permissions of the agent
 
