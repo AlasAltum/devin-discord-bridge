@@ -7,4 +7,3 @@ infra
 modules
 *.tfvars
 __pycache__
-task.md
