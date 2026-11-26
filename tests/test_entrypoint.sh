@@ -63,6 +63,10 @@ run_ep 'DEVIN_CREDENTIAL=bad"value$x'
 check "bad credential charset rejected" test "$RC" -ne 0
 check "bad credential not echoed" bash -c '[[ $1 != *bad\"value* ]]' _ "$ERR"
 
+new_env dollar_cred
+run_ep 'DEVIN_CREDENTIAL=prefix-token$eyJhbGci.payload_x.sig-y'
+check "credential with \$ accepted" test "$RC" -eq 0
+check "credential with \$ written verbatim" test "$(cat "$HOME/.local/share/devin/credentials.toml")" = 'windsurf_api_key = "prefix-token$eyJhbGci.payload_x.sig-y"'
 new_env bad_ids
 run_ep DISCORD_ALLOWED_USER_IDS=1,abc
 check "non-numeric user IDs rejected" test "$RC" -ne 0

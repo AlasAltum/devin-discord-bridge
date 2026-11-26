@@ -25,8 +25,9 @@ fi
   || fail "DISCORD_ALLOWED_USER_IDS must be comma-separated numeric user IDs"
 [[ "$REPO_URL" == https://* ]] || fail "REPO_URL must start with https://"
 [[ "$REPO_URL" != *@* ]] || fail "REPO_URL must not contain embedded credentials (user@)"
-[[ "$DEVIN_CREDENTIAL" =~ ^[A-Za-z0-9._~+/=-]+$ ]] \
-  || fail "DEVIN_CREDENTIAL contains characters outside [A-Za-z0-9._~+/=-]"
+cred_re='^[A-Za-z0-9._~+/=$-]+$' # single quotes: $- would expand in the shell
+[[ "$DEVIN_CREDENTIAL" =~ $cred_re ]] \
+  || fail "DEVIN_CREDENTIAL contains characters outside [A-Za-z0-9._~+/=$-]"
 if [[ -n "${GITHUB_TOKEN:-}" ]]; then
   [[ "$GITHUB_TOKEN" =~ ^[A-Za-z0-9_]+$ ]] || fail "GITHUB_TOKEN contains characters outside [A-Za-z0-9_]"
 fi
