@@ -139,3 +139,14 @@ def test_form_error_message_never_repeats_content():
 def test_form_twenty_lines_allowed():
     form = parse_form("ok", "cmd", "\n".join(f"K{i}=v{i}" for i in range(20)), "")
     assert len(form.env_keys) == 20
+
+@pytest.mark.parametrize("url", [
+    "https://host.example/mcp?token=abc",
+    "https://user:pw@host.example/mcp",
+    "https://host.example/mcp#frag",
+])
+def test_add_http_rejects_urls_with_secrets(url):
+    with pytest.raises(McpInputError) as e:
+        parse_text(f"add-http docs '{url}'")
+    assert "/mcp-add" in str(e.value)
+    assert "abc" not in str(e.value) and "pw" not in str(e.value)

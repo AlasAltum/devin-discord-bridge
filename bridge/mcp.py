@@ -52,6 +52,16 @@ def _url(url: str, field: str = "url") -> str:
     return url
 
 
+def _plain_url(url: str) -> str:
+    """URL for `!mcp add-http`: no query, fragment or credentials (those are secrets; use /mcp-add)."""
+    _url(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        raise McpInputError("url: invalid URL.")
+    if parts.query or parts.fragment or parts.username or parts.password:
+        raise McpInputError("url: must not contain a query string, fragment or credentials. Servers that need a token must be added with the `/mcp-add` form.")
+    return url
 def _command(tokens: list[str], field: str) -> list[str]:
     if not tokens:
         raise McpInputError(f"{field}: the command is missing.")
@@ -80,7 +90,7 @@ def parse_text(rest: str) -> list[str]:
     if sub == "get" and len(args) == 1:
         return ["mcp", "get", _name(args[0])]
     if sub == "add-http" and len(args) == 2:
-        return ["mcp", "add", "-s", "user", "--transport", "http", _name(args[0]), _url(args[1])]
+        return ["mcp", "add", "-s", "user", "--transport", "http", _name(args[0]), _plain_url(args[1])]
     if sub == "add-stdio" and len(args) >= 3 and args[1] == "--":
         return ["mcp", "add", "-s", "user", _name(args[0]), "--", *_command(args[2:], "command")]
     if sub in ("remove", "enable", "disable") and len(args) == 1:

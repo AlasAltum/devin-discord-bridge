@@ -1,6 +1,7 @@
 """Discord-free message handling: access checks, `!` commands, Devin prompts."""
 
 import logging
+import os
 import re
 import time
 
@@ -26,6 +27,13 @@ HELP = """Messages that are not commands are sent to Devin as a task.
 `!cancel` stop the running task
 `!mcp list|get|add-http|add-stdio|remove|enable|disable` manage MCP servers (no secrets here)
 `/mcp-add` slash command: opens a private form to add an MCP server that needs secrets"""
+SECRET_ENV_NAMES = ("DISCORD_BOT_TOKEN", "DEVIN_CREDENTIAL", "GITHUB_TOKEN", "GH_TOKEN")
+ENV_DUMP = re.compile(r"(^|[\s;&|(])(env|printenv)(\s|$|[;&|)])|/proc/\S*/environ")
+SHELL_ENV_WARNING = (
+    "Warning: dumping environment variables with !shell is not recommended. "
+    "Known secrets (Discord token, Devin credential, GitHub token) are masked as ***, "
+    "but other variables are shown as they are. Use !shell only in private channels."
+)
 HELP_SHELL = "\n`!shell <command>` run a shell command in the workdir (independent of Devin)"
 
 
@@ -187,11 +195,13 @@ class Handler:
         if not rest:
             await reply("Usage: !shell <command>")
             return
+        if ENV_DUMP.search(rest):
+            await reply(SHELL_ENV_WARNING)
         result = await self.shell.run(rest)
         if result.busy:
             await reply("BUSY: a shell command is already running. Wait for it or use `!cancel`.")
             return
-        await self._say(reply, result.output or "(no output)")
+        await self._say(reply, scrub(result.output, self._secret_values()) or "(no output)")
         if result.cancelled:
             await reply("Cancelled.")
         elif result.timed_out:
@@ -200,6 +210,10 @@ class Handler:
             await reply(f"[exit code {result.returncode}]")
         if result.truncated:
             await reply(f"[output truncated at {s.shell_max_output} bytes]")
+    def _secret_values(self) -> list[str]:
+        """Secrets of this container, masked in `!shell` output."""
+        values = [os.environ.get(n, "") for n in SECRET_ENV_NAMES]
+        return [*values, self.settings.discord_token]
     async def _cmd_mcp(self, rest, reply):
         try:
             argv = parse_text(rest)

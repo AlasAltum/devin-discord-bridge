@@ -1,6 +1,7 @@
 variable "aws_region" {
   description = "AWS region to deploy into, for example eu-west-1."
   type        = string
+  default     = "us-east-1"
 
   validation {
     condition     = can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]$", var.aws_region))
@@ -34,7 +35,7 @@ variable "vpc_cidr" {
 variable "az_count" {
   description = "Number of availability zones (one public and one private subnet each)."
   type        = number
-  default     = 2
+  default     = 1
 
   validation {
     condition     = var.az_count >= 1 && var.az_count <= 3

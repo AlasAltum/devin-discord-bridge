@@ -480,3 +480,17 @@ def test_mcp_add_form_validation_errors_contain_no_secret(make_handler, argv_log
         assert ENV_SECRET not in out.joined and HEADER_SECRET not in out.joined
     assert ENV_SECRET not in caplog.text and HEADER_SECRET not in caplog.text
     assert argv_log() is None
+
+def test_shell_env_dump_warns_and_masks_secrets(settings, make_handler, monkeypatch):
+    monkeypatch.setenv("DEVIN_CREDENTIAL", "devin-secret-value-123")
+    monkeypatch.setenv("GITHUB_TOKEN", "gh-secret-value-456")
+    out = send(make_handler(), "!shell env")
+    assert "not recommended" in out.texts[0]
+    body = out.joined
+    assert "devin-secret-value-123" not in body and "gh-secret-value-456" not in body
+    assert "DEVIN_CREDENTIAL=***" in body
+def test_shell_discord_token_is_masked(settings, make_handler):
+    out = send(make_handler(), f"!shell echo {settings.discord_token}")
+    assert settings.discord_token not in out.joined and "***" in out.joined
+def test_shell_normal_command_has_no_warning(make_handler):
+    assert send(make_handler(), "!shell echo environment").texts == ["environment"]

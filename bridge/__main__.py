@@ -63,6 +63,12 @@ class McpAddModal(discord.ui.Modal, title="Add MCP server"):
                 await interaction.response.send_message(GENERIC_ERROR, ephemeral=True)
         except discord.HTTPException:
             pass
+async def mcp_add_command(handler: Handler, interaction: discord.Interaction) -> None:
+    """Slash command `/mcp-add`: allow-list check, then open the private form."""
+    if not handler.is_allowed(interaction.user.id, interaction.guild_id, interaction.channel_id):
+        await interaction.response.send_message("You are not allowed to use this bot.", ephemeral=True)
+        return
+    await interaction.response.send_modal(McpAddModal(handler))
 def main() -> None:
     try:
         settings = Settings.from_env()
@@ -87,10 +93,7 @@ def main() -> None:
             log.error("slash command sync failed: %s", type(e).__name__)
     @tree.command(name="mcp-add", description="Add an MCP server that needs secrets (opens a private form)")
     async def mcp_add(interaction: discord.Interaction) -> None:
-        if not handler.is_allowed(interaction.user.id, interaction.guild_id, interaction.channel_id):
-            await interaction.response.send_message("You are not allowed to use this bot.", ephemeral=True)
-            return
-        await interaction.response.send_modal(McpAddModal(handler))
+        await mcp_add_command(handler, interaction)
     @client.event
     async def on_message(message: discord.Message) -> None:
         async def reply(text: str, files=None) -> None:
