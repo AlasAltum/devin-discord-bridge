@@ -144,7 +144,7 @@ class Runner:
             await proc.wait()
         return True
 
-    async def passthrough(self, args: list[str]) -> str:
+    async def passthrough(self, args: list[str], *, cwd: Path | None = None) -> str:
         """Run `devin <args>` and return its combined output."""
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -152,6 +152,7 @@ class Runner:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
+                cwd=cwd,
                 start_new_session=True,
             )
         except OSError as e:

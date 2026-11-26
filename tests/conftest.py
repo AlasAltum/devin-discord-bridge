@@ -21,6 +21,16 @@ Claude
   claude-sonnet     Claude Sonnet  [200K context, $3.00/$15.00 per 1M]
 LIST
     exit 0 ;;
+  mcp)
+    if [[ -n "${FAKE_DEVIN_LOG:-}" ]]; then
+      for a in "$@"; do printf '%s\0' "$a"; done > "$FAKE_DEVIN_LOG"
+    fi
+    if [[ "${FAKE_MCP_EXIT:-0}" != 0 ]]; then
+      echo "error: unexpected argument '$*' found" >&2
+      exit "$FAKE_MCP_EXIT"
+    fi
+    printf '%s' "${FAKE_MCP_OUTPUT-ok}"
+    exit 0 ;;
 esac
 if [[ -n "${FAKE_DEVIN_LOG:-}" ]]; then
   for a in "$@"; do printf '%s\0' "$a"; done > "$FAKE_DEVIN_LOG"
@@ -42,7 +52,7 @@ def fake_devin(tmp_path, monkeypatch):
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("FAKE_DEVIN_LOG", str(tmp_path / "argv.log"))
     monkeypatch.setenv("FAKE_DEVIN_OUTBOX_DIR", str(tmp_path / "data" / "outbox"))
-    for name in ("FAKE_DEVIN_SLEEP", "FAKE_DEVIN_EXIT", "FAKE_DEVIN_OUTBOX_FILE", "FAKE_DEVIN_OUTPUT"):
+    for name in ("FAKE_DEVIN_SLEEP", "FAKE_DEVIN_EXIT", "FAKE_DEVIN_OUTBOX_FILE", "FAKE_DEVIN_OUTPUT", "FAKE_MCP_OUTPUT", "FAKE_MCP_EXIT"):
         monkeypatch.delenv(name, raising=False)
     return path
 

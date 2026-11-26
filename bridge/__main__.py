@@ -10,6 +10,59 @@ from .devin import Runner
 from .handler import Handler
 
 
+log = logging.getLogger("bridge")
+GENERIC_ERROR = "Something went wrong. Nothing was logged about your input; try again."
+class McpAddModal(discord.ui.Modal, title="Add MCP server"):
+    """Private form for MCP servers that need secrets (env values, headers, URL tokens)."""
+    def __init__(self, handler: Handler):
+        super().__init__()
+        self.handler = handler
+        self.name = discord.ui.TextInput(label="Name", style=discord.TextStyle.short, max_length=40)
+        self.target = discord.ui.TextInput(
+            label="URL or command",
+            style=discord.TextStyle.paragraph,
+            max_length=1000,
+            placeholder="https://host/mcp  or  npx -y @scope/pkg",
+        )
+        self.env = discord.ui.TextInput(
+            label="Environment (KEY=VALUE per line)",
+            style=discord.TextStyle.paragraph,
+            required=False,
+            max_length=2000,
+            placeholder="API_KEY=value",
+        )
+        self.headers = discord.ui.TextInput(
+            label="HTTP headers (Name: value per line)",
+            style=discord.TextStyle.paragraph,
+            required=False,
+            max_length=2000,
+            placeholder="Authorization: Bearer value",
+        )
+        for item in (self.name, self.target, self.env, self.headers):
+            self.add_item(item)
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        async def reply(text: str, files=None) -> None:
+            await interaction.followup.send(text, ephemeral=True)
+        await self.handler.mcp_add_form(
+            interaction.user.id,
+            interaction.guild_id,
+            interaction.channel_id,
+            self.name.value,
+            self.target.value,
+            self.env.value,
+            self.headers.value,
+            reply,
+        )
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        log.error("mcp-add form failed: %s", type(error).__name__)  # never log values
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(GENERIC_ERROR, ephemeral=True)
+            else:
+                await interaction.response.send_message(GENERIC_ERROR, ephemeral=True)
+        except discord.HTTPException:
+            pass
 def main() -> None:
     try:
         settings = Settings.from_env()
@@ -25,6 +78,19 @@ def main() -> None:
     intents.message_content = True
     client = discord.Client(intents=intents, allowed_mentions=discord.AllowedMentions.none())
 
+    tree = discord.app_commands.CommandTree(client)
+    @client.event
+    async def setup_hook() -> None:
+        try:
+            await tree.sync()
+        except discord.HTTPException as e:
+            log.error("slash command sync failed: %s", type(e).__name__)
+    @tree.command(name="mcp-add", description="Add an MCP server that needs secrets (opens a private form)")
+    async def mcp_add(interaction: discord.Interaction) -> None:
+        if not handler.is_allowed(interaction.user.id, interaction.guild_id, interaction.channel_id):
+            await interaction.response.send_message("You are not allowed to use this bot.", ephemeral=True)
+            return
+        await interaction.response.send_modal(McpAddModal(handler))
     @client.event
     async def on_message(message: discord.Message) -> None:
         async def reply(text: str, files=None) -> None:

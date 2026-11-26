@@ -26,6 +26,11 @@ echo "== pytest"
 .venv/bin/python -m pytest -q
 echo "== entrypoint tests"
 bash tests/test_entrypoint.sh
+echo "== EFS encryption guard"
+grep -q 'encrypted *= *true' modules/bot/main.tf \
+  || { echo "ERROR: modules/bot/main.tf lost 'encrypted = true' on the EFS file system." >&2; exit 1; }
+grep -q 'transit_encryption *= *"ENABLED"' modules/bot/main.tf \
+  || { echo "ERROR: modules/bot/main.tf lost 'transit_encryption = \"ENABLED\"' on the EFS volume." >&2; exit 1; }
 echo "== terraform fmt"
 terraform fmt -check -recursive
 for root in bootstrap infra; do

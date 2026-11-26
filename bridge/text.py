@@ -2,7 +2,7 @@
 
 import re
 
-COMMANDS = {"help", "model", "models", "new", "status", "doctor", "version", "cancel", "shell"}
+COMMANDS = {"help", "model", "models", "new", "status", "doctor", "version", "cancel", "shell", "mcp"}
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 
@@ -22,6 +22,11 @@ def command_rest(text: str) -> str:
     return parts[1].strip() if len(parts) > 1 else ""
 
 
+def scrub(text: str, secrets: list[str]) -> str:
+    """Replace every non-empty secret in text with ***, longest first."""
+    for secret in sorted({s for s in secrets if s}, key=len, reverse=True):
+        text = text.replace(secret, "***")
+    return text
 def chunk_text(text: str, limit: int = 2000) -> list[str]:
     chunks: list[str] = []
     current = ""

@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from dataclasses import replace
 
 import pytest
@@ -342,3 +343,140 @@ def test_shell_command_text_not_logged(make_handler, caplog):
     with caplog.at_level(logging.DEBUG):
         send(make_handler(), "!shell echo TOP-SECRET-COMMAND-TEXT > /dev/null")
     assert "TOP-SECRET-COMMAND-TEXT" not in caplog.text
+
+
+MCP_CASES = [
+    ("!mcp list", ["mcp", "list"]),
+    ("!mcp get fetch", ["mcp", "get", "fetch"]),
+    ("!mcp add-http docs https://example.com/mcp", ["mcp", "add", "-s", "user", "--transport", "http", "docs", "https://example.com/mcp"]),
+    ("!mcp add-stdio fetch -- uvx mcp-server-fetch", ["mcp", "add", "-s", "user", "fetch", "--", "uvx", "mcp-server-fetch"]),
+    ("!mcp remove fetch", ["mcp", "remove", "-s", "user", "fetch"]),
+    ("!mcp enable fetch", ["mcp", "enable", "-s", "user", "fetch"]),
+    ("!mcp disable fetch", ["mcp", "disable", "-s", "user", "fetch"]),
+]
+
+
+@pytest.mark.parametrize("text, argv", MCP_CASES)
+def test_mcp_commands_call_devin_with_exact_argv(make_handler, argv_log, monkeypatch, text, argv):
+    monkeypatch.setenv("FAKE_MCP_OUTPUT", "mcp says hi")
+    assert send(make_handler(), text).texts == ["mcp says hi"]
+    assert argv_log() == argv
+
+
+def test_mcp_empty_output(make_handler, monkeypatch):
+    monkeypatch.setenv("FAKE_MCP_OUTPUT", "")
+    assert send(make_handler(), "!mcp list").texts == ["(no output)"]
+
+
+def test_mcp_alone_and_unknown_give_usage(make_handler, argv_log):
+    h = make_handler()
+    for text in ("!mcp", "!mcp bogus"):
+        out = send(h, text).joined
+        assert "!mcp list" in out and "/mcp-add" in out
+    assert argv_log() is None
+
+
+def test_mcp_env_and_header_flags_rejected_without_subprocess(make_handler, argv_log):
+    h = make_handler()
+    for text in ("!mcp add-stdio x -e K=V -- cmd", "!mcp add-stdio x -H 'A: b' -- cmd", "!mcp add-http x https://a.example/m -e K=V"):
+        assert "!mcp list" in send(h, text).joined
+    assert argv_log() is None
+
+
+def test_mcp_unauthorized_user_gets_nothing(make_handler, argv_log):
+    assert send(make_handler(), "!mcp list", user=2).items == []
+    assert argv_log() is None
+
+
+def test_mcp_failure_reported(make_handler, monkeypatch):
+    monkeypatch.setenv("FAKE_MCP_EXIT", "1")
+    assert "exited with code 1" in send(make_handler(), "!mcp remove nope").joined
+
+
+def test_mcp_runs_in_workdir(settings, make_handler, tmp_path):
+    script = tmp_path / "pwd-devin"
+    script.write_text('#!/usr/bin/env bash\npwd\n')
+    script.chmod(0o755)
+    h = make_handler(replace(settings, devin_bin=str(script)))
+    out = send(h, "!mcp list").joined
+    assert out == str(settings.workdir.resolve())
+
+
+def test_help_lists_mcp(make_handler):
+    out = send(make_handler(), "!help").joined
+    assert "!mcp" in out and "/mcp-add" in out
+
+
+ENV_SECRET = "ENVSECRET123"
+HEADER_SECRET = "HDRSECRET456"
+QUERY_SECRET = "QRYSECRET789"
+
+
+def add_form(handler, *, user=1, guild=None, channel=100, name="srv", target="npx -y @scope/pkg",
+             env=f"API_KEY={ENV_SECRET}", headers=f"Authorization: Bearer {HEADER_SECRET}"):
+    replies = Replies()
+    asyncio.run(handler.mcp_add_form(user, guild, channel, name, target, env, headers, replies))
+    return replies
+
+
+def test_mcp_add_form_success(make_handler, argv_log, caplog):
+    caplog.set_level(logging.DEBUG)
+    out = add_form(make_handler()).joined
+    assert "Added MCP server srv (user scope)" in out
+    assert "Env: API_KEY" in out and "Headers: Authorization" in out and "next task" in out
+    assert ENV_SECRET not in out and HEADER_SECRET not in out
+    assert argv_log() == [
+        "mcp", "add", "-s", "user", "srv",
+        f"--env=API_KEY={ENV_SECRET}", f"--header=Authorization: Bearer {HEADER_SECRET}",
+        "--", "npx", "-y", "@scope/pkg",
+    ]
+    assert ENV_SECRET not in caplog.text and HEADER_SECRET not in caplog.text
+    assert "mcp-add of server srv from user 1" in caplog.text
+
+
+def test_mcp_add_form_not_allowed(make_handler, argv_log):
+    out = add_form(make_handler(), user=2)
+    assert out.texts == ["You are not allowed to use this bot."]
+    assert argv_log() is None
+
+
+def test_mcp_add_form_guild_and_channel_filters(settings, make_handler, argv_log):
+    h = make_handler(replace(settings, allowed_guild_ids=frozenset({10}), allowed_channel_ids=frozenset({100})))
+    assert add_form(h, guild=11, channel=100).texts == ["You are not allowed to use this bot."]
+    assert add_form(h, guild=10, channel=101).texts == ["You are not allowed to use this bot."]
+    assert argv_log() is None
+    assert "Added MCP server" in add_form(h, guild=10, channel=100).joined
+    assert "Added MCP server" in add_form(h, guild=None, channel=555).joined
+
+
+def test_mcp_add_form_cli_failure_is_scrubbed(make_handler, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setenv("FAKE_MCP_EXIT", "2")
+    target = f"https://user:pw@example.com/mcp?token={QUERY_SECRET}"
+    out = add_form(make_handler(), target=target).joined
+    assert "Could not add MCP server srv" in out and "***" in out
+    for secret in (ENV_SECRET, HEADER_SECRET, QUERY_SECRET, "user:pw"):
+        assert secret not in out and secret not in caplog.text
+    assert "example.com" not in caplog.text
+
+
+def test_mcp_add_form_stdio_failure_is_scrubbed(make_handler, monkeypatch):
+    monkeypatch.setenv("FAKE_MCP_EXIT", "2")
+    out = add_form(make_handler()).joined
+    assert "***" in out and ENV_SECRET not in out and HEADER_SECRET not in out
+
+
+def test_mcp_add_form_validation_errors_contain_no_secret(make_handler, argv_log, caplog):
+    caplog.set_level(logging.DEBUG)
+    h = make_handler()
+    bad = [
+        add_form(h, env=f"BAD KEY={ENV_SECRET}"),
+        add_form(h, headers=f"Bad Name: {HEADER_SECRET}"),
+        add_form(h, name="-x"),
+        add_form(h, target=f"cmd '{ENV_SECRET}"),
+    ]
+    for out in bad:
+        assert len(out.texts) == 1
+        assert ENV_SECRET not in out.joined and HEADER_SECRET not in out.joined
+    assert ENV_SECRET not in caplog.text and HEADER_SECRET not in caplog.text
+    assert argv_log() is None

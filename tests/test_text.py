@@ -1,9 +1,9 @@
 import pytest
 
-from bridge.text import chunk_text, command_rest, parse_command, strip_ansi
+from bridge.text import chunk_text, command_rest, parse_command, scrub, strip_ansi
 
 
-@pytest.mark.parametrize("name", ["help", "model", "models", "new", "status", "doctor", "version", "cancel", "shell"])
+@pytest.mark.parametrize("name", ["help", "model", "models", "new", "status", "doctor", "version", "cancel", "shell", "mcp"])
 def test_known_commands(name):
     assert parse_command(f"!{name}") == (name, [])
 
@@ -71,3 +71,16 @@ def test_shell_is_a_command():
 ])
 def test_command_rest_keeps_spacing(text, rest):
     assert command_rest(text) == rest
+
+
+def test_mcp_rest_keeps_quotes():
+    assert parse_command("!mcp add-stdio x -- cmd 'a b'") == ("mcp", ["add-stdio", "x", "--", "cmd", "'a", "b'"])
+    assert command_rest("!mcp add-stdio x -- cmd 'a b'") == "add-stdio x -- cmd 'a b'"
+
+
+def test_scrub_longest_first_and_repeated():
+    assert scrub("abcdef abc abcdef", ["abc", "abcdef"]) == "*** *** ***"
+
+
+def test_scrub_ignores_empty_secret():
+    assert scrub("keep this", ["", ""]) == "keep this"

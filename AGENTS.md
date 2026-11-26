@@ -9,7 +9,7 @@ Read `README.md` for architecture, security and commands. This file is the exact
 - terraform >= 1.10, aws CLI v2, docker with buildx (macOS: `colima start`), Python >= 3.11 (3.13 preferred) for `scripts/verify.sh`.
 - Session Manager plugin for the aws CLI (only for ECS Exec).
 - Values the USER supplies, never invented by the agent: AWS region (and an AWS profile name only if a named profile is used), a globally unique state bucket name, the repository URL (https) per bot, numeric Discord user IDs, one Discord bot token per bot, the Devin credential, optionally a GitHub token per bot.
-- Discord: an application with a bot, the Message Content intent enabled, the bot invited to the server (see README, "Discord setup").
+- Discord: an application with a bot, the Message Content intent enabled, the bot invited to the server with the scopes `bot` and `applications.commands` (the second one is needed for the `/mcp-add` slash command; see README, "Discord setup").
 - Devin credential: the value of `windsurf_api_key` in `~/.local/share/devin/credentials.toml`. The USER copies it. Agents must not open that file.
 
 ## Secrets rules
@@ -156,6 +156,7 @@ Container environment (set by Terraform, read by `docker/entrypoint.sh` and `bri
 
 - Never put AWS access keys in Terraform files, the image, secrets or the container environment. The bot reaches AWS only through its ECS task role.
 - Run `scripts/verify.sh` before every commit (`scripts/verify.sh --docker` when `Dockerfile`, `docker/` or `bridge/` changed). It makes no AWS calls.
+- MCP and shell: secrets for MCP servers go only through the `/mcp-add` form (private, ephemeral replies), never in `!mcp` or `!shell` commands or any channel message. The EFS encryption guard in `scripts/verify.sh` must keep passing (`encrypted = true`, `transit_encryption = "ENABLED"` in `modules/bot/main.tf`).
 - Do not run `terraform apply` or `destroy` from the build machine unless the user says so.
 - Updating Devin: see README, "Updating Devin".
 - Conventional commit messages. Never push unless asked.

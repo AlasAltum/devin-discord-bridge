@@ -6,8 +6,9 @@ import time
 
 from .config import Settings, State
 from .devin import Runner, RunnerError
+from .mcp import McpInputError, parse_form, parse_text
 from .shell import ShellRunner
-from .text import chunk_text, command_rest, parse_command
+from .text import chunk_text, command_rest, parse_command, scrub
 
 log = logging.getLogger("bridge.handler")
 
@@ -22,7 +23,9 @@ HELP = """Messages that are not commands are sent to Devin as a task.
 `!status` show whether Devin is busy, model and session
 `!doctor` run `devin doctor`
 `!version` run `devin version`
-`!cancel` stop the running task"""
+`!cancel` stop the running task
+`!mcp list|get|add-http|add-stdio|remove|enable|disable` manage MCP servers (no secrets here)
+`/mcp-add` slash command: opens a private form to add an MCP server that needs secrets"""
 HELP_SHELL = "\n`!shell <command>` run a shell command in the workdir (independent of Devin)"
 
 
@@ -33,18 +36,22 @@ class Handler:
         self.runner = runner
         self.shell = ShellRunner(settings)
 
-    async def handle(self, author_id, guild_id, channel_id, author_is_bot, display_name, text, reply):
+    def is_allowed(self, author_id, guild_id, channel_id) -> bool:
         s = self.settings
-        if author_is_bot:
-            return
         if author_id not in s.allowed_user_ids:
             log.info("ignored message from user %s (not allowed)", author_id)
-            return
+            return False
         if guild_id is not None:
             if s.allowed_guild_ids and guild_id not in s.allowed_guild_ids:
-                return
+                return False
             if s.allowed_channel_ids and channel_id not in s.allowed_channel_ids:
-                return
+                return False
+        return True
+    async def handle(self, author_id, guild_id, channel_id, author_is_bot, display_name, text, reply):
+        if author_is_bot:
+            return
+        if not self.is_allowed(author_id, guild_id, channel_id):
+            return
         if not text.strip():
             return
 
@@ -54,8 +61,8 @@ class Handler:
             return
         name, args = command
         log.info("command %s from user %s", name, author_id)
-        if name == "shell":
-            await self._cmd_shell(command_rest(text), reply)
+        if name in ("shell", "mcp"):
+            await getattr(self, f"_cmd_{name}")(command_rest(text), reply)
         else:
             await getattr(self, f"_cmd_{name}")(args, reply)
 
@@ -193,3 +200,36 @@ class Handler:
             await reply(f"[exit code {result.returncode}]")
         if result.truncated:
             await reply(f"[output truncated at {s.shell_max_output} bytes]")
+    async def _cmd_mcp(self, rest, reply):
+        try:
+            argv = parse_text(rest)
+        except McpInputError as e:
+            await reply(str(e))
+            return
+        try:
+            out = await self.runner.passthrough(argv, cwd=self.settings.workdir)
+        except RunnerError as e:
+            await reply(str(e)[:1900])
+            return
+        await self._say(reply, out or "(no output)")
+    async def mcp_add_form(self, author_id, guild_id, channel_id, name, target, env_text, headers_text, reply):
+        if not self.is_allowed(author_id, guild_id, channel_id):
+            await reply("You are not allowed to use this bot.")
+            return
+        try:
+            form = parse_form(name, target, env_text, headers_text)
+        except McpInputError as e:
+            await reply(str(e))
+            return
+        name = name.strip()
+        log.info("mcp-add of server %s from user %s", name, author_id)
+        try:
+            await self.runner.passthrough(form.argv, cwd=self.settings.workdir)
+        except RunnerError as e:
+            await reply(scrub(f"Could not add MCP server {name}: {e}", form.secrets)[:1900])
+            return
+        await reply(
+            f"Added MCP server {name} (user scope). "
+            f"Env: {', '.join(form.env_keys) or 'none'}. Headers: {', '.join(form.header_names) or 'none'}. "
+            "Applies to the next task."
+        )

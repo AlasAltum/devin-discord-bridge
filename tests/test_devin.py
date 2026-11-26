@@ -165,3 +165,16 @@ def test_passthrough_errors_are_runner_errors(settings):
     r = Runner(replace(settings, devin_bin="/nonexistent/devin"))
     with pytest.raises(RunnerError):
         asyncio.run(r.passthrough(["version"]))
+
+
+def test_passthrough_cwd(settings, tmp_path):
+    script = tmp_path / "pwd-devin"
+    script.write_text("#!/usr/bin/env bash\npwd\n")
+    script.chmod(0o755)
+    from dataclasses import replace
+
+    r = Runner(replace(settings, devin_bin=str(script)))
+    here = asyncio.run(r.passthrough(["x"]))
+    there = asyncio.run(r.passthrough(["x"], cwd=settings.workdir))
+    assert there == str(settings.workdir.resolve())
+    assert here != there

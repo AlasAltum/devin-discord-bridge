@@ -8,7 +8,7 @@ For the exact ordered bootstrap commands, see `AGENTS.md`.
 
 | Input | Secret? | Where it comes from | Where it goes | If missing |
 |---|---|---|---|---|
-| Discord bot token | yes | https://discord.com/developers/applications: New Application, Bot, enable the **Message Content** intent, Reset Token. Invite with scope `bot` and permissions View Channel, Send Messages, Attach Files, Read Message History (OAuth2 URL generator) | `discord_bot_tokens` map (key = bot key) in `infra/terraform.tfvars`, or `TF_VAR_discord_bot_tokens` (JSON map). Becomes `DISCORD_BOT_TOKEN` in the container | Variable validation rejects the configuration; without the intent the bot exits at startup |
+| Discord bot token | yes | https://discord.com/developers/applications: New Application, Bot, enable the **Message Content** intent, Reset Token. Invite with scopes `bot` and `applications.commands` (the second one is needed for `/mcp-add`) and permissions View Channel, Send Messages, Attach Files, Read Message History (OAuth2 URL generator) | `discord_bot_tokens` map (key = bot key) in `infra/terraform.tfvars`, or `TF_VAR_discord_bot_tokens` (JSON map). Becomes `DISCORD_BOT_TOKEN` in the container | Variable validation rejects the configuration; without the intent the bot exits at startup |
 | Discord allowed user IDs | no | Discord: Settings, Advanced, Developer Mode on; right-click your name, Copy User ID | `bots.<key>.allowed_user_ids` (list of numeric strings). Optional `allowed_guild_ids` and `allowed_channel_ids` (server and channel IDs, copied the same way). Become `DISCORD_ALLOWED_USER_IDS`, `DISCORD_ALLOWED_GUILD_IDS`, `DISCORD_ALLOWED_CHANNEL_IDS` | Validation fails. An empty allow-list never starts: it fails closed |
 | Devin credential | yes | Run `devin auth login` on your machine, then copy the value of `windsurf_api_key` from `~/.local/share/devin/credentials.toml`. There is no standalone API key. Never paste it into Discord | `devin_credential` in `infra/terraform.tfvars`, or `TF_VAR_devin_credential`. Becomes `DEVIN_CREDENTIAL`, which the entrypoint writes to the credentials file | Validation fails; the container refuses to start without it |
 | AWS credentials of whoever runs Terraform | yes (never in files) | Terraform and the aws CLI use the standard AWS credential chain. Supported: an IAM role on the machine running Terraform (EC2 instance profile, CodeBuild, CI) with no profile and no keys; `aws sso login --profile <name>` plus `aws_profile`; or the `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` environment variables | Required `aws_region`, optional `aws_profile` (default `null`). Access keys are NOT put into Terraform files, NOT stored in the container and NOT needed by the bot at runtime | Terraform fails to authenticate |
@@ -50,13 +50,14 @@ The VPC has IPv4 and IPv6. Public subnets route to the internet gateway. Private
 - Do not paste secrets in Discord.
 - The Devin credential is the session token `windsurf_api_key` from `~/.local/share/devin/credentials.toml`. There is no standalone API key, and the `WINDSURF_API_KEY` environment variable is not honoured by `devin -p`. The container writes the credential file from `DEVIN_CREDENTIAL`.
 - Terraform state contains the secret values. Keep the state bucket private.
+- Secrets in the MCP config file: values entered through `/mcp-add` are stored in plaintext in `/data/home/.config/devin/mcp_config.json` (mode 600) on the bot's EFS file system. The file system is encrypted at rest (`encrypted = true`) and in-transit encryption is enforced on the mount (`transit_encryption = "ENABLED"`, with an IAM access point). Anyone who can run `!shell`, ECS Exec or a Devin task in the container can read that file. `scripts/verify.sh` fails if the Terraform loses either encryption setting.
 
 ## Discord setup
 
 1. Create an application at https://discord.com/developers/applications, then add a Bot.
 2. Under Bot, enable the Message Content intent (privileged). Without it the bot exits at startup.
 3. Copy the bot token into `discord_bot_tokens` in `infra/terraform.tfvars`.
-4. Invite the bot with the scopes `bot` and the permissions View Channel, Send Messages, Attach Files and Read Message History.
+4. Invite the bot with the scopes `bot` and `applications.commands` and the permissions View Channel, Send Messages, Attach Files and Read Message History. Without `applications.commands` the `/mcp-add` slash command does not appear. A bot invited earlier must be invited again with the new scope. Slash commands can take a short while to show up, and restarting the Discord client helps.
 5. Enable Developer Mode in Discord and copy your user ID into `allowed_user_ids`.
 6. Use one bot per channel, or restrict a bot with `allowed_guild_ids` and `allowed_channel_ids`. The lists apply to server messages only. Direct messages from allow-listed users are accepted.
 
@@ -75,6 +76,8 @@ Commands start with `!` and are case-insensitive.
 | `!doctor` | Run `devin doctor` |
 | `!version` | Run `devin version` |
 | `!cancel` | Stop the running task and the running `!shell` command |
+| `!mcp list`, `!mcp get <name>`, `!mcp add-http <name> <url>`, `!mcp add-stdio <name> -- <command> [args...]`, `!mcp remove\|enable\|disable <name>` | Manage Devin MCP servers that need no secrets (see "MCP servers") |
+| `/mcp-add` | Slash command (not a `!` command). Opens a private form to add an MCP server that needs secrets (see "MCP servers") |
 | `!shell <command>` | Run a shell command in the repository directory (see "Shell command"). Only listed when enabled |
 
 - Any other message, including an unknown `!foo`, is sent to Devin as a task. Replies longer than 2000 characters are split.
@@ -93,6 +96,22 @@ Commands start with `!` and are case-insensitive.
 - The command inherits the container environment, including the Discord, Devin and GitHub secrets. The bridge never logs the command text.
 - Switch: `bots.<key>.enable_shell_command = false` in `infra/terraform.tfvars` sets `ENABLE_SHELL_COMMAND=false`. The command then answers that it is disabled, runs nothing, is not forwarded to Devin and is absent from `!help`. Values other than `true` or `false` stop the bot at startup.
 
+## MCP servers
+Devin reads MCP servers from its user config. The bridge manages them with the `devin mcp` CLI, as argument lists without a shell. There are two ways to add one:
+- Servers without secrets, with text commands:
+  - `!mcp add-stdio fetch -- uvx mcp-server-fetch`
+  - `!mcp add-stdio files -- pnpm dlx @modelcontextprotocol/server-filesystem /data/workspace/repo`
+  - `!mcp add-http docs https://example.com/mcp`
+  - `!mcp list`, `!mcp get <name>`, `!mcp remove <name>`, `!mcp enable <name>`, `!mcp disable <name>`
+- Servers with secrets (API keys, bearer tokens, URLs with a token), with the `/mcp-add` slash command. It opens a form with four fields: name, URL or command (a value starting with `http://` or `https://` is an HTTP server, anything else is a command with arguments for a stdio server), environment (`KEY=VALUE` per line) and HTTP headers (`Name: value` per line). The values go to `devin mcp add -s user` as `--env=KEY=VALUE` and `--header=Name: value`.
+Why a form: a secret in a channel message is visible to everyone who can read the channel and stays in its history, and a bot cannot delete a user's message in a direct message, so "post it, then delete it" is not reliable. The form is private to the user, the bridge answers it with ephemeral replies that list environment keys and header names only, and it never logs values. The `!mcp` text commands refuse `-e`, `--env`, `-H` and `--header`. If a `devin mcp add` fails, every submitted value (environment values, header values and the query string and credentials of a URL) is replaced by `***` in the reply.
+- `/mcp-add` applies the same allow-list as messages (users, servers, channels) when the form is opened and again when it is submitted.
+- Add, remove, enable and disable work on the user scope. It is stored in `~/.config/devin/mcp_config.json`, which is `/data/home/.config/devin/mcp_config.json` on the EFS volume, so servers survive restarts. `!mcp list` and `!mcp get` run in the repository directory, so they also show servers from the cloned repository.
+- A change applies to the next task. Adding a name that exists replaces it.
+- `!mcp get` shows environment and header values as `<redacted>` (checked with the Devin CLI version in the image). `!mcp list` and `!mcp get` do print command arguments, so never put a secret in the arguments of a stdio server. Use the environment field.
+- While `devin mcp add` runs (a fraction of a second), the values are visible as process arguments inside the container to the same user, ECS Exec operators and `!shell` users. Those can read the config file anyway.
+- Servers that only support OAuth (`devin mcp login`) cannot be authorised from Discord, because the login needs a browser.
+- stdio servers started with `uvx` or `pnpm dlx` need the runtimes of the default image (see "Tools in the image").
 ## Tools in the image
 The image (linux/arm64) contains `git`, `ripgrep`, `jq`, the GitHub CLI `gh`, and, by default, Node.js (LTS), `pnpm`, `uv` and `uvx`. Every download is pinned to a version and checked with `sha256sum` during the build.
 
@@ -181,6 +200,10 @@ An EC2 fallback is not implemented because Fargate is sufficient.
 ## Not verified
 
 - A real Discord login and the Message Content intent behaviour.
+- Real registration of the `/mcp-add` slash command and a real modal submission in Discord.
+- A real MCP server round trip (an MCP server added with `!mcp` or `/mcp-add` and used by Devin).
+- The behaviour of `devin mcp` on the Linux image with the credential file written by the entrypoint.
+- A real `terraform apply` of the `ENABLE_SHELL_COMMAND` environment variable.
 - A real `terraform apply` (IAM policies, EFS access point with IAM auth, ECS Exec, empty env var values in the task definition).
 - That Fargate tasks actually receive a dual-stack IPv6 address.
 - That `credentials.toml` needs only the `windsurf_api_key` key.
