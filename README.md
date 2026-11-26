@@ -15,7 +15,7 @@ For the exact ordered bootstrap commands, see `AGENTS.md`.
 | Deployer permissions | n/a | The deployer principal needs VPC/EC2 networking, ECS, ECR, EFS, IAM roles and policies, Secrets Manager, CloudWatch Logs and S3 | n/a | `terraform apply` fails with AccessDenied |
 | State bucket name | no | Choose a globally unique name (3-63 characters: lowercase letters, digits, hyphens) | `state_bucket_name` in `bootstrap/terraform.tfvars`, then `bucket` in `bootstrap/backend.hcl` and `infra/backend.hcl` | Validation fails |
 | Name prefix, bot key, repository, model | no | Your choice. Bot key: 1-20 characters of `a-z0-9-`. Repository: an https URL without `@` | `name_prefix` (default `devin-bridge`); `bots.<key>.repo_url`; `bots.<key>.devin_model` (default `swe-2-1-high`). Optional per-bot switch `bots.<key>.enable_shell_command` (default `true`, no secret; becomes `ENABLE_SHELL_COMMAND`) | `repo_url` has no default and fails validation; the container exits if the clone fails |
-| GitHub token (optional) | yes | Only for private repositories or pushing. A fine-grained token with Contents read (and write, to push) on that repository | `github_tokens` map (key = bot key) or `TF_VAR_github_tokens`. Becomes `GITHUB_TOKEN` | Public repositories work without it |
+| GitHub token (optional) | yes | Only for private repositories or pushing; also used by `gh`. A fine-grained token with Contents read (and write, to push) on that repository | `github_tokens` map (key = bot key) or `TF_VAR_github_tokens`. Becomes `GITHUB_TOKEN` | Public repositories work without it |
 | Local tools | no | Terraform >= 1.10, AWS CLI v2, Docker with buildx able to build `linux/arm64` (on macOS, `colima start`), Python >= 3.11 for `scripts/verify.sh`, Session Manager plugin for ECS Exec | n/a | `scripts/verify.sh` reports what is missing |
 
 Secrets in Terraform state: the Discord token and the Devin credential end up in the Terraform state. The state bucket is private, encrypted and versioned. Do not commit `terraform.tfvars` (git ignores it).
@@ -31,7 +31,7 @@ Quickstart, in order (exact commands in `AGENTS.md`, "Bootstrap, in order"):
 
 ```
 Discord gateway  <-- outbound websocket --  Fargate task (private subnet, no inbound)
-                                             |  python -m bridge  +  devin CLI
+                                             |  python -m bridge  +  devin CLI  +  Node.js, pnpm, uv, gh
                                              |-- EFS (per bot): /data = repo clone, state.json, HOME
                                              |-- Secrets Manager: bot token, Devin credential, GitHub token
                                              '-- ECR: image (pulled at start)
@@ -92,6 +92,23 @@ Commands start with `!` and are case-insensitive.
 - `!cancel` stops it. The same allow-list as for every other message applies.
 - The command inherits the container environment, including the Discord, Devin and GitHub secrets. The bridge never logs the command text.
 - Switch: `bots.<key>.enable_shell_command = false` in `infra/terraform.tfvars` sets `ENABLE_SHELL_COMMAND=false`. The command then answers that it is disabled, runs nothing, is not forwarded to Devin and is absent from `!help`. Values other than `true` or `false` stop the bot at startup.
+
+## Tools in the image
+The image (linux/arm64) contains `git`, `ripgrep`, `jq`, the GitHub CLI `gh`, and, by default, Node.js (LTS), `pnpm`, `uv` and `uvx`. Every download is pinned to a version and checked with `sha256sum` during the build.
+
+| Build arg | Default | Meaning |
+|---|---|---|
+| `INSTALL_MCP_RUNTIMES` | `true` | When not `true`, Node.js, pnpm and uv are not installed. `gh` is always installed |
+| `NODE_VERSION` | `26.13.1` | Node.js LTS, verified against `SHASUMS256.txt` from nodejs.org |
+| `PNPM_VERSION`, `PNPM_SHA256` | `12.23.0`, digest | `pnpm-linux-arm64.tar.gz` from the GitHub release, verified with `PNPM_SHA256` |
+| `UV_VERSION` | `0.13.10` | Verified against the `.sha256` file of the release |
+| `GH_VERSION` | `2.106.0` | Verified against `gh_<version>_checksums.txt` |
+
+- Slim image without Node.js, pnpm and uv: `docker buildx build --platform linux/arm64 --build-arg INSTALL_MCP_RUNTIMES=false -t devin-bridge:slim .`. `scripts/build-push.sh` builds the default image, so push a slim image by hand.
+- Prefer `pnpm dlx <package>` (or `pnpm add -g`) for Node.js tools and `uvx <package>` (or `uv tool install`) for Python tools, for example as the command of a stdio MCP server. `PNPM_HOME` and the `uv tool` bin directory are on the persistent `HOME` (`/data/home`), so global installs survive restarts.
+- `npm` and `npx` are kept on purpose. Vendor MCP documentation commonly says `npx -y <package>`, and Devin may run `npm` inside a repository. pnpm is the documented default, not the only option.
+- Updating versions: change the build args in the `Dockerfile`. For pnpm, also replace `PNPM_SHA256` with the SHA-256 of `pnpm-linux-arm64.tar.gz` of the new release (`shasum -a 256`). For Node.js, use the newest entry with an LTS name in https://nodejs.org/dist/index.json. Then rebuild and run `scripts/verify.sh --docker`.
+- `gh` authentication: when `GITHUB_TOKEN` is set, the entrypoint exports it as `GH_TOKEN` for the bridge and everything it starts, and keeps writing the git credential store for `git`. Nothing is written to the image or the logs. Only github.com is configured.
 
 ## IAM permissions of the agent
 

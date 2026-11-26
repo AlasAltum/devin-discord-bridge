@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Local verification, no AWS calls. Usage: scripts/verify.sh [--docker]
-# --docker also builds the linux/arm64 image and runs scripts/smoke-test.sh.
+# --docker also builds the linux/arm64 image (default and slim, INSTALL_MCP_RUNTIMES=false)
+# and runs scripts/smoke-test.sh on both.
 # Python interpreter: ${PYTHON:-python3.13} (must be >= 3.11).
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -72,6 +73,10 @@ if $docker_checks; then
   docker buildx build --platform linux/arm64 --load -t devin-bridge:local .
   echo "== smoke test"
   scripts/smoke-test.sh devin-bridge:local
+  echo "== docker build slim (INSTALL_MCP_RUNTIMES=false)"
+  docker buildx build --platform linux/arm64 --load --build-arg INSTALL_MCP_RUNTIMES=false -t devin-bridge:local-slim .
+  echo "== smoke test slim"
+  scripts/smoke-test.sh devin-bridge:local-slim --no-mcp-runtimes
 fi
 
 echo "PASS"

@@ -54,7 +54,7 @@ AWS authentication: Terraform and the aws CLI use the standard AWS credential ch
    ```bash
    terraform -chdir=infra apply -var service_desired_count=0
    ```
-6. Build the arm64 image, push it and roll the services.
+6. Build the arm64 image, push it and roll the services. The image includes Node.js, pnpm, uv and `gh`; `INSTALL_MCP_RUNTIMES=false` (build arg, manual build only) leaves out Node.js, pnpm and uv. See README, "Tools in the image".
    ```bash
    REPO=$(terraform -chdir=infra output -raw ecr_repository_url)
    CLUSTER=$(terraform -chdir=infra output -raw cluster_name)
@@ -141,7 +141,7 @@ Container environment (set by Terraform, read by `docker/entrypoint.sh` and `bri
 |---|---|---|
 | `DISCORD_BOT_TOKEN` | yes | Secrets Manager |
 | `DEVIN_CREDENTIAL` | yes | Secrets Manager |
-| `GITHUB_TOKEN` | no | Secrets Manager, only when a token is set |
+| `GITHUB_TOKEN` | no | Secrets Manager, only when a token is set. The entrypoint also exports it as `GH_TOKEN` for `gh` |
 | `DISCORD_ALLOWED_USER_IDS` | yes, comma-separated digits | task definition |
 | `DISCORD_ALLOWED_GUILD_IDS`, `DISCORD_ALLOWED_CHANNEL_IDS` | no, comma-separated digits | task definition |
 | `ENABLE_SHELL_COMMAND` | no, `true` or `false`, default `true` | task definition (`bots.<key>.enable_shell_command`) |

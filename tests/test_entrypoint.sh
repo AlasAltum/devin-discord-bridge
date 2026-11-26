@@ -9,7 +9,8 @@ trap 'rm -rf "$TMP"' EXIT
 
 mkdir -p "$TMP/bin"
 printf '#!/bin/sh\necho STUB\n' >"$TMP/bin/python"
-chmod +x "$TMP/bin/python"
+printf '#!/bin/sh\nif [ "${GH_TOKEN:-}" = fake_token_123 ]; then echo GH_OK; else echo NO_GH; fi\n' >"$TMP/bin/ghcheck"
+chmod +x "$TMP/bin/python" "$TMP/bin/ghcheck"
 
 failures=0
 check() { # check "name" command...
@@ -25,13 +26,14 @@ new_env() { # new_env NAME: fresh DATA_DIR/HOME with a fake clone
 }
 
 # run_ep [VAR=value ...]: valid env overridden/extended by args; sets OUT, ERR, RC.
+# EP_CMD is the command the entrypoint execs (default python).
 run_ep() {
   OUT="" ERR="" RC=0
   OUT=$(env -i PATH="$TMP/bin:$PATH" DATA_DIR="$DATA_DIR" HOME="$HOME" \
     GIT_CONFIG_GLOBAL="$HOME/.gitconfig" \
     DISCORD_BOT_TOKEN=fake_discord DEVIN_CREDENTIAL=fake_credential_value \
     DISCORD_ALLOWED_USER_IDS=1,2 REPO_URL=https://example.com/o/r.git \
-    DEVIN_MODEL=swe-2-1-high "$@" "$ENTRYPOINT" python 2>"$TMP/err") || RC=$?
+    DEVIN_MODEL=swe-2-1-high "$@" "$ENTRYPOINT" "${EP_CMD:-python}" 2>"$TMP/err") || RC=$?
   ERR=$(cat "$TMP/err")
 }
 
@@ -94,6 +96,11 @@ check ".git-credentials mode 600" test "$(mode_of "$HOME/.git-credentials")" = 6
 check ".git-credentials content" test "$(cat "$HOME/.git-credentials")" = 'https://x-access-token:fake_token_123@github.com'
 check "output never contains secrets" bash -c '[[ $1$2 != *fake_token_123* && $1$2 != *fake_credential_value* ]]' _ "$OUT" "$ERR"
 
+EP_CMD=ghcheck run_ep GITHUB_TOKEN=fake_token_123
+check "GITHUB_TOKEN exported as GH_TOKEN to the command" bash -c '[[ $1 == *GH_OK* && $1 != *fake_token_123* && $2 != *fake_token_123* ]]' _ "$OUT" "$ERR"
+new_env no_gh
+EP_CMD=ghcheck run_ep
+check "no GITHUB_TOKEN: GH_TOKEN not set" bash -c '[[ $1 == *NO_GH* ]]' _ "$OUT"
 if ((failures > 0)); then
   echo "$failures check(s) failed"
   exit 1

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Validates the environment, renders the Devin credentials file, configures git,
-# clones the target repo, then execs the given command (the bridge by default).
+# exports GH_TOKEN (from GITHUB_TOKEN, for gh), clones the target repo, then execs
+# the given command (the bridge by default).
 # Never prints secret values.
 set -euo pipefail
 
@@ -54,6 +55,7 @@ if [[ -n "${GITHUB_TOKEN:-}" ]]; then
     printf 'https://x-access-token:%s@github.com\n' "$GITHUB_TOKEN" >"$HOME/.git-credentials"
   )
   git config --global credential.helper store
+  export GH_TOKEN="$GITHUB_TOKEN"
 fi
 
 workdir="$DATA_DIR/workspace/repo"
