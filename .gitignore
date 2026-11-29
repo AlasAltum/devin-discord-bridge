@@ -13,3 +13,4 @@ backend.hcl
 !.env.example
 colima/
 bootstrap/backend.tf
+.credentials
