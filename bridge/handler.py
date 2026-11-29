@@ -1,21 +1,29 @@
 """Discord-free message handling: access checks, `!` commands, Devin prompts."""
 
+import asyncio
 import logging
 import os
 import re
 import shutil
 import time
 import uuid
+from collections import deque
+from dataclasses import dataclass
+from pathlib import Path
 
 from .config import Settings, State
 from .devin import Runner, RunnerError
 from .images import prompt_with_images, save_images
 from .mcp import McpInputError, parse_form, parse_text
 from .shell import ShellRunner
-from .text import chunk_text, command_rest, parse_command, scrub
+from .text import command_rest, parse_command, scrub
 
 log = logging.getLogger("bridge.handler")
 
+INLINE_LIMIT = 2000  # Discord's limit for the text of one message
+PREVIEW_CHARS = 1700
+MAX_ATTACHMENTS = 10  # Discord's limit per message
+MAX_QUEUE = 20
 SLUG = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
 HELP = """In a server channel, start your message with an @mention of the bot. In a direct message no mention is needed.
@@ -32,6 +40,7 @@ Messages that are not commands are sent to Devin as a task. Each channel has its
 `!doctor` run `devin doctor`
 `!version` run `devin version`
 `!cancel` stop the running task
+`!queue <prompt>` run the prompt after the current task (also `!queue` to list and `!queue clear`)
 `!mcp list|get|add-http|add-stdio|remove|enable|disable` manage MCP servers (no secrets here)
 `/mcp-add` slash command: opens a private form to add an MCP server that needs secrets"""
 SECRET_ENV_NAMES = ("DISCORD_BOT_TOKEN", "DEVIN_CREDENTIAL", "GITHUB_TOKEN", "GH_TOKEN")
@@ -44,12 +53,27 @@ SHELL_ENV_WARNING = (
 HELP_SHELL = "\n`!shell <command>` run a shell command in the workdir (independent of Devin)"
 
 
+@dataclass
+class Queued:
+    author_id: int
+    name: str
+    prompt: str
+    reply: object
+    channel_id: int
+    preview: str = ""
+    inbox: Path | None = None
+
+
 class Handler:
     def __init__(self, settings: Settings, state: State, runner: Runner):
         self.settings = settings
         self.state = state
         self.runner = runner
         self.shell = ShellRunner(settings)
+        self._queue: deque[Queued] = deque()
+        self._worker: asyncio.Task | None = None
+        self.presence = None  # optional async callable(busy: bool, queued: int), set by the Discord glue
+        runner.on_busy_change = self._refresh_presence
 
     def is_allowed(self, author_id, guild_id, channel_id) -> bool:
         s = self.settings
@@ -85,7 +109,9 @@ class Handler:
             return
         name, args = command
         log.info("command %s from user %s", name, author_id)
-        if name in ("enable", "disable", "new", "status"):
+        if name == "queue":
+            await self._cmd_queue(command_rest(text), reply, channel_id, author_id, display_name, list(attachments))
+        elif name in ("enable", "disable", "new", "status"):
             await getattr(self, f"_cmd_{name}")(args, reply, channel_id)
         elif name in ("shell", "mcp"):
             await getattr(self, f"_cmd_{name}")(command_rest(text), reply)
@@ -93,8 +119,31 @@ class Handler:
             await getattr(self, f"_cmd_{name}")(args, reply)
 
     async def _say(self, reply, text: str):
-        for chunk in chunk_text(text):
-            await reply(chunk)
+        await self._send(reply, text)
+
+    async def _send(self, reply, text: str, files=()):
+        """Send text and files. Text over Discord's 2000 characters goes out as one message with
+        a preview and the full text attached as answer.md, never as several messages."""
+        files = list(files)
+        folder = None
+        if len(text) > INLINE_LIMIT:
+            folder = self.settings.data_dir / "replies" / uuid.uuid4().hex
+            folder.mkdir(parents=True, exist_ok=True)
+            full = folder / "answer.md"
+            full.write_text(text)
+            cut = text.rfind("\n", 0, PREVIEW_CHARS)
+            preview = text[: cut if cut > PREVIEW_CHARS // 2 else PREVIEW_CHARS].rstrip()
+            text = preview + "\n\n[... the full answer is attached as answer.md]"
+            files.insert(0, full)
+        try:
+            await reply(text, files[:MAX_ATTACHMENTS] or None)
+            files = files[MAX_ATTACHMENTS:]
+            while files:
+                await reply("(more files)", files[:MAX_ATTACHMENTS])
+                files = files[MAX_ATTACHMENTS:]
+        finally:
+            if folder is not None:
+                shutil.rmtree(folder, ignore_errors=True)
 
     def _listening(self, channel_id, parent_id) -> bool:
         enabled = self.state.enabled_channels
@@ -118,32 +167,109 @@ class Handler:
             if inbox is not None:
                 shutil.rmtree(inbox, ignore_errors=True)
 
-    async def _run_prompt(self, author_id, display_name, prompt, reply, channel_id):
+    async def _run_prompt(self, author_id, display_name, prompt, reply, channel_id, queued=False) -> bool:
+        """Run one prompt and answer. Returns True when Devin was busy and nothing was answered
+        (only for `queued` prompts, which retry later); a busy plain prompt gets a BUSY reply."""
         log.info("prompt of %d chars from user %s", len(prompt), author_id)
         st = self.state
         result = await self.runner.run(prompt, st.model, st.sessions.get(channel_id), display_name)
         if result.busy:
-            await reply(result.stdout)
-            return
+            if queued:
+                return True
+            await reply(result.stdout + " Or queue it with `!queue <your prompt>`.")
+            return False
         if result.cancelled:
             await reply("Cancelled.")
-            return
+            return False
         if result.returncode != 0:
             msg = f"Devin exited with code {result.returncode}"
             if result.stderr:
                 msg += "\n" + result.stderr[-1500:]
             await reply(msg)
-            return
+            return False
         if result.session_id:
             st.sessions[channel_id] = result.session_id
             st.save()
         body = result.stdout or "(no output)"
         if result.skipped:
             body += "\n\nNot attached (over 8 MiB or more than 10 files): " + ", ".join(result.skipped)
-        chunks = chunk_text(body)
-        for i, chunk in enumerate(chunks):
-            last = i == len(chunks) - 1
-            await reply(chunk, result.files if last and result.files else None)
+        await self._send(reply, body, result.files)
+        return False
+
+    async def _refresh_presence(self) -> None:
+        if self.presence is None:
+            return
+        busy = self.runner.busy or bool(self._queue) or self._worker is not None
+        try:
+            await self.presence(busy, len(self._queue))
+        except Exception as e:  # a status update must never break a task
+            log.warning("presence update failed: %s", type(e).__name__)
+
+    async def wait_idle(self) -> None:
+        """Wait until the queue is empty and nothing from it is running (used by tests)."""
+        while self._worker is not None:
+            await asyncio.wait([self._worker])
+
+    def _discard(self, item: Queued) -> None:
+        if item.inbox is not None:
+            shutil.rmtree(item.inbox, ignore_errors=True)
+
+    async def _cmd_queue(self, rest, reply, channel_id, author_id, display_name, attachments):
+        rest = rest.strip()
+        if rest.lower() == "clear":
+            count = len(self._queue)
+            while self._queue:
+                self._discard(self._queue.popleft())
+            await reply(f"Cleared {count} queued prompt(s)." if count else "The queue is empty.")
+            await self._refresh_presence()
+            return
+        if not rest and not attachments:
+            if not self._queue:
+                await reply("The queue is empty. Use `!queue <prompt>` to add a prompt that runs after the current task.")
+                return
+            lines = [f"{i}. {q.name}: {q.preview}" for i, q in enumerate(self._queue, 1)]
+            await self._say(reply, "Queued prompts:\n" + "\n".join(lines) + "\n`!queue clear` removes them.")
+            return
+        if len(self._queue) >= MAX_QUEUE:
+            await reply(f"The queue is full ({MAX_QUEUE} prompts). Wait for it to shrink or use `!queue clear`.")
+            return
+        prompt, inbox, preview = rest, None, " ".join(rest.split())[:60] or "(image)"
+        if attachments:
+            inbox = self.settings.inbox / uuid.uuid4().hex
+            paths, notes = await save_images(attachments, inbox)
+            if notes:
+                await reply("Skipped attachments: " + "; ".join(notes))
+            if paths:
+                prompt = prompt_with_images(rest, paths)
+            elif not rest:
+                return
+        ahead = len(self._queue) + (1 if self.runner.busy or self._worker is not None else 0)
+        self._queue.append(Queued(author_id, display_name, prompt, reply, channel_id, preview, inbox))
+        log.info("queued prompt of %d chars from user %s (%d ahead)", len(prompt), author_id, ahead)
+        if ahead:
+            await reply(f"Queued. {ahead} task(s) run before it. I will answer here when it runs.")
+        if self._worker is None:
+            self._worker = asyncio.get_running_loop().create_task(self._drain())
+        await self._refresh_presence()
+
+    async def _drain(self) -> None:
+        """Run queued prompts one after the other, retrying while another task holds the Devin lock."""
+        try:
+            while self._queue:
+                item = self._queue.popleft()
+                try:
+                    busy = await self._run_prompt(item.author_id, item.name, item.prompt, item.reply, item.channel_id, queued=True)
+                except Exception as e:  # one failing prompt must not stop the queue
+                    log.error("queued prompt failed: %s", type(e).__name__)
+                    busy = False
+                if busy:
+                    self._queue.appendleft(item)
+                    await asyncio.sleep(2)
+                else:
+                    self._discard(item)
+        finally:
+            self._worker = None
+            await self._refresh_presence()
 
     async def _cmd_help(self, args, reply):
         await reply(HELP + (HELP_SHELL if self.settings.enable_shell_command else ""))
@@ -218,6 +344,7 @@ class Handler:
             busy = "no"
         await reply(
             f"Busy: {busy}\n"
+            f"Queued prompts: {len(self._queue)}\n"
             f"Model: `{st.model}`\n"
             f"Session in this channel: {'`' + st.sessions[channel_id] + '`' if channel_id in st.sessions else 'none yet, the next task starts one'}\n"
             f"Workdir: `{self.settings.workdir}`"

@@ -64,3 +64,10 @@ def test_strip_mention_removes_only_the_bot_mention():
     assert glue.strip_mention("<@42> !status", 42) == "!status"
     assert glue.strip_mention("<@!42> fix <@7> this", 42) == "fix <@7> this"
     assert glue.strip_mention("no mention", 42) == "no mention"
+
+
+def test_busy_presence_is_do_not_disturb_with_queue_count():
+    status, activity = glue.busy_presence(True, 0)
+    assert status == discord.Status.dnd and activity.name == "Working on a task"
+    assert glue.busy_presence(True, 3)[1].name == "Working on a task (+3 queued)"
+    assert glue.busy_presence(False, 0) == (discord.Status.online, None)

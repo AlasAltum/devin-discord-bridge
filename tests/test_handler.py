@@ -10,9 +10,13 @@ from bridge.handler import Handler
 class Replies:
     def __init__(self):
         self.items: list[tuple[str, list | None]] = []
+        self.file_texts: dict[str, str] = {}
 
     async def __call__(self, text, files=None):
         self.items.append((text, files))
+        # a file is deleted after the reply returns, so read it now
+        for f in files or []:
+            self.file_texts[f.name] = f.read_bytes().decode(errors="replace")
 
     @property
     def texts(self):
@@ -21,6 +25,9 @@ class Replies:
     @property
     def joined(self):
         return "\n".join(self.texts)
+    @property
+    def all_text(self):
+        return self.joined + "\n" + "\n".join(self.file_texts.values())
 
 
 def send(handler, text, *, user=1, guild=None, channel=100, bot=False, name="alice", mentioned=True, parent=None):
@@ -168,17 +175,34 @@ def test_empty_output(make_handler, monkeypatch):
     assert send(make_handler(), "x").texts == ["(no output)"]
 
 
-def test_long_output_is_chunked_and_files_on_last_chunk(make_handler, monkeypatch):
-    monkeypatch.setenv("FAKE_DEVIN_OUTPUT", "\n".join(["line " + "z" * 90] * 100))
+def test_long_output_is_one_message_with_the_full_text_attached(make_handler, monkeypatch, settings):
+    full = "\n".join(["line " + "z" * 90 + f" {i}" for i in range(500)])  # about 50000 characters
+    monkeypatch.setenv("FAKE_DEVIN_OUTPUT", full)
     monkeypatch.setenv("FAKE_DEVIN_OUTBOX_FILE", "result.png")
     out = send(make_handler(), "x")
-    assert len(out.items) > 1
-    assert all(0 < len(t) <= 2000 for t in out.texts)
-    assert all(f is None for _, f in out.items[:-1])
-    last_files = out.items[-1][1]
-    assert [p.name for p in last_files] == ["result.png"]
-
-
+    assert len(out.items) == 1  # never split into several messages
+    text, files = out.items[0]
+    assert 0 < len(text) <= 2000 and "answer.md" in text
+    assert text.startswith("line zzz")
+    assert [p.name for p in files] == ["answer.md", "result.png"]
+    assert out.file_texts["answer.md"] == full
+    assert not (settings.data_dir / "replies").exists() or list((settings.data_dir / "replies").iterdir()) == []
+def test_text_up_to_2000_characters_stays_inline(make_handler, monkeypatch):
+    monkeypatch.setenv("FAKE_DEVIN_OUTPUT", "a" * 2000)
+    out = send(make_handler(), "x")
+    assert out.items == [("a" * 2000, None)]
+def test_more_than_ten_files_go_in_follow_up_messages(make_handler, settings):
+    h = make_handler()
+    files = []
+    for i in range(12):
+        p = settings.data_dir / f"f{i}.txt"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("x")
+        files.append(p)
+    replies = Replies()
+    asyncio.run(h._send(replies, "short", files))
+    assert [len(f or []) for _, f in replies.items] == [10, 2]
+    assert replies.texts == ["short", "(more files)"]
 def test_busy_reply_and_new_refused_while_busy(make_handler, monkeypatch):
     monkeypatch.setenv("FAKE_DEVIN_SLEEP", "1")
     h = make_handler()
@@ -487,7 +511,7 @@ def test_shell_env_dump_warns_and_masks_secrets(settings, make_handler, monkeypa
     monkeypatch.setenv("GITHUB_TOKEN", "gh-secret-value-456")
     out = send(make_handler(), "!shell env")
     assert "not recommended" in out.texts[0]
-    body = out.joined
+    body = out.all_text  # the environment may be long enough to be attached as a file
     assert "devin-secret-value-123" not in body and "gh-secret-value-456" not in body
     assert "DEVIN_CREDENTIAL=***" in body
 def test_shell_discord_token_is_masked(settings, make_handler):

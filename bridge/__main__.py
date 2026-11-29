@@ -65,6 +65,14 @@ class McpAddModal(discord.ui.Modal, title="Add MCP server"):
                 await interaction.response.send_message(GENERIC_ERROR, ephemeral=True)
         except discord.HTTPException:
             pass
+def busy_presence(busy: bool, queued: int) -> tuple[discord.Status, discord.Activity | None]:
+    """Status shown in the member list: do-not-disturb with an activity while working, online when free."""
+    if not busy:
+        return discord.Status.online, None
+    text = "Working on a task" + (f" (+{queued} queued)" if queued else "")
+    return discord.Status.dnd, discord.Game(name=text)
+
+
 def strip_mention(content: str, bot_id: int) -> str:
     """Remove the @mention of the bot from a message."""
     return re.sub(rf"<@!?{bot_id}>", "", content).strip()
@@ -92,6 +100,16 @@ def main() -> None:
     client = discord.Client(intents=intents, allowed_mentions=discord.AllowedMentions.none())
 
     tree = discord.app_commands.CommandTree(client)
+    async def set_presence(busy: bool, queued: int) -> None:
+        status, activity = busy_presence(busy, queued)
+        await client.change_presence(status=status, activity=activity)
+
+    handler.presence = set_presence
+
+    @client.event
+    async def on_ready() -> None:
+        await handler._refresh_presence()  # a restart while idle clears any old status
+
     @client.event
     async def setup_hook() -> None:
         try:

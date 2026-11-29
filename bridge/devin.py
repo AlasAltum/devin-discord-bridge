@@ -60,6 +60,14 @@ class Runner:
         self._busy = False
         self._proc: asyncio.subprocess.Process | None = None
         self._cancel_requested = False
+        self.on_busy_change = None  # optional async callable, called when a run starts or ends
+
+    async def _notify(self) -> None:
+        if self.on_busy_change is not None:
+            try:
+                await self.on_busy_change()
+            except Exception as e:  # a status update must never break a run
+                log.warning("busy hook failed: %s", type(e).__name__)
 
     @property
     def busy(self) -> bool:
@@ -86,6 +94,7 @@ class Runner:
             self.who = " ".join(who.split())
             self.started_at = time.monotonic()
             self._cancel_requested = False
+            await self._notify()
             files: list[Path] = []
             skipped: list[str] = []
 
@@ -136,6 +145,7 @@ class Runner:
             self._proc = None
             self._busy = False
             os.close(fd)  # closing the descriptor releases the flock
+            await self._notify()
 
     async def cancel(self) -> bool:
         proc = self._proc

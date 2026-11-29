@@ -83,13 +83,16 @@ Commands start with `!` and are case-insensitive.
 | `!status` | Busy state, model and session |
 | `!doctor` | Run `devin doctor` |
 | `!version` | Run `devin version` |
+| `!queue <prompt>` | Add a prompt to the queue. It runs after the current task and the answer is posted as a reply to your message. Works with attached images. `!queue` lists the queue, `!queue clear` empties it (max 20 prompts, kept in memory, lost on restart) |
 | `!cancel` | Stop the running task and the running `!shell` command |
 | `!mcp list`, `!mcp get <name>`, `!mcp add-http <name> <url>`, `!mcp add-stdio <name> -- <command> [args...]`, `!mcp remove\|enable\|disable <name>` | Manage Devin MCP servers that need no secrets (see "MCP servers") |
 | `/mcp-add` | Slash command (not a `!` command). Opens a private form to add an MCP server that needs secrets (see "MCP servers") |
 | `!shell <command>` | Run a shell command in the repository directory (see "Shell command"). Only listed when enabled |
 
-- Any other message addressed to the bot, including an unknown `!foo`, is sent to Devin as a task. Replies longer than 2000 characters are split.
-- Only one task runs at a time. A second one gets a reply starting with `BUSY:`.
+- Any other message addressed to the bot, including an unknown `!foo`, is sent to Devin as a task.
+- Only one task runs at a time. A second plain prompt gets a reply starting with `BUSY:` and a hint to use `!queue`. Queued prompts run in order, each in the session of the channel it came from, and `!cancel` stops only the running one.
+- Status: while Devin works (or prompts wait in the queue) the bot shows as Do Not Disturb with the activity "Working on a task (+N queued)" in the server member list. It goes back to online when everything is done.
+- Long answers: Discord caps a message at 2000 characters and bots cannot raise that. An answer longer than 2000 characters is posted as one message with a preview and the full text attached as `answer.md` (no size limit in practice, up to the 8 MiB attachment cap), instead of being cut into several messages. Files Devin saves in the outbox are attached to the same message, ten per message.
 - Files Devin saves in the outbox (`/data/outbox`) are attached to the reply: top-level regular files up to 8 MiB, at most 10 per message. Larger files are named in the text.
 - Images: see "Images" below.
 - Model precedence: the Terraform `devin_model` (default `swe-2-1-high`) seeds the model on first start. After `!model <slug>` is used, the saved value in `/data/bridge/state.json` wins over Terraform.
