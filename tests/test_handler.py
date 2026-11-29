@@ -23,9 +23,9 @@ class Replies:
         return "\n".join(self.texts)
 
 
-def send(handler, text, *, user=1, guild=None, channel=100, bot=False, name="alice"):
+def send(handler, text, *, user=1, guild=None, channel=100, bot=False, name="alice", mentioned=True, parent=None):
     replies = Replies()
-    asyncio.run(handler.handle(user, guild, channel, bot, name, text, replies))
+    asyncio.run(handler.handle(user, guild, channel, bot, name, text, replies, mentioned=mentioned, parent_id=parent))
     return replies
 
 
@@ -118,35 +118,36 @@ def test_model_list_failure_leaves_model_unchanged(settings, make_handler):
     assert "model unchanged" in out and h.state.model == "swe-2-1-high"
 
 
-def test_prompt_runs_devin_and_flips_continue(make_handler, argv_log):
+def test_prompt_runs_devin_and_saves_the_channel_session(make_handler, argv_log):
     h = make_handler()
     out = send(h, "fix the bug", name="alice")
     assert out.texts == ["fake devin output"]
     argv = argv_log()
-    assert "-c" not in argv and argv[1] == "swe-2-1-high"
+    assert "-r" not in argv and argv[1] == "swe-2-1-high"
     assert "fix the bug" in argv[argv.index("-p") + 1]
-    assert h.state.continue_session is True
-    assert make_handler().state.continue_session is True
+    assert h.state.sessions == {100: "sess-1"}
+    assert make_handler().state.sessions == {100: "sess-1"}
     send(h, "again")
-    assert "-c" in argv_log()
+    argv = argv_log()
+    assert argv[argv.index("-r") + 1] == "sess-1"
 
 
 def test_new_resets_session(make_handler, argv_log):
     h = make_handler()
     send(h, "one")
     assert "fresh session" in send(h, "!new").joined
-    assert make_handler().state.continue_session is False
+    assert make_handler().state.sessions == {}
     send(h, "two")
-    assert "-c" not in argv_log()
-    assert h.state.continue_session is True
+    assert "-r" not in argv_log()
+    assert h.state.sessions == {100: "sess-2"}
 
 
-def test_failed_run_does_not_set_continue(make_handler, monkeypatch):
+def test_failed_run_does_not_save_a_session(make_handler, monkeypatch):
     monkeypatch.setenv("FAKE_DEVIN_EXIT", "3")
     h = make_handler()
     out = send(h, "x")
     assert out.texts == ["Devin exited with code 3\nfake stderr"]
-    assert h.state.continue_session is False
+    assert h.state.sessions == {}
 
 
 def test_failed_run_stderr_tail_limited(make_handler, monkeypatch, tmp_path):
@@ -197,13 +198,13 @@ def test_busy_reply_and_new_refused_while_busy(make_handler, monkeypatch):
     assert new.texts[0].startswith("BUSY:")
     assert "Busy: yes" in status.joined and "alice" in status.joined
     assert first.texts == ["fake devin output"]
-    assert h.state.continue_session is True  # `!new` did not reset it
+    assert h.state.sessions == {1: "sess-1"}  # `!new` did not reset it
 
 
 def test_status_idle(make_handler, settings):
     out = send(make_handler(), "!status").joined
     assert "Busy: no" in out and "swe-2-1-high" in out
-    assert "new session" in out and str(settings.workdir) in out
+    assert "none yet" in out and str(settings.workdir) in out
 
 
 def test_cancel_running_task(make_handler, monkeypatch):
@@ -220,7 +221,7 @@ def test_cancel_running_task(make_handler, monkeypatch):
 
     first, cancel = asyncio.run(scenario())
     assert first.texts == ["Cancelled."] and cancel.items == []
-    assert h.state.continue_session is False
+    assert h.state.sessions == {}
 
 
 def test_cancel_when_idle(make_handler):

@@ -116,8 +116,10 @@ class Settings:
 
 @dataclass
 class State:
+    """Saved on disk: the model, the channels the bot listens to, and one Devin session per channel."""
     model: str
-    continue_session: bool = False
+    enabled_channels: set[int] = field(default_factory=set)
+    sessions: dict[int, str] = field(default_factory=dict)  # channel id -> Devin session id
     path: Path | None = field(default=None, repr=False, compare=False)
 
     @classmethod
@@ -129,11 +131,13 @@ class State:
             if not isinstance(model, str) or not model:
                 raise ValueError("model")
             state.model = model
-            state.continue_session = data.get("continue_session") is True
+            state.enabled_channels = {int(c) for c in data.get("enabled_channels", [])}
+            state.sessions = {int(k): v for k, v in data.get("sessions", {}).items() if isinstance(v, str) and v}
         except FileNotFoundError:
             pass
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             log.warning("state file %s is unreadable, using defaults", path)
+            state.model, state.enabled_channels, state.sessions = default_model, set(), {}
         return state
 
     def save(self) -> None:
@@ -142,7 +146,14 @@ class State:
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".state-")
         try:
             with os.fdopen(fd, "w") as f:
-                json.dump({"model": self.model, "continue_session": self.continue_session}, f)
+                json.dump(
+                    {
+                        "model": self.model,
+                        "enabled_channels": sorted(self.enabled_channels),
+                        "sessions": {str(k): v for k, v in self.sessions.items()},
+                    },
+                    f,
+                )
             os.replace(tmp, self.path)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)

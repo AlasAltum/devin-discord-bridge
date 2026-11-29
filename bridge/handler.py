@@ -18,13 +18,17 @@ log = logging.getLogger("bridge.handler")
 
 SLUG = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
-HELP = """Messages that are not commands are sent to Devin as a task.
+HELP = """In a server channel, start your message with an @mention of the bot. In a direct message no mention is needed.
+Messages that are not commands are sent to Devin as a task. Each channel has its own Devin session.
+`!enable` listen in this channel (the bot ignores channels until you do this)
+`!disable` stop listening in this channel
+`!channels` list the enabled channels
 `!help` this list
 `!model` show the current model
 `!model <slug>` switch model (kept across restarts)
 `!models [filter]` list models, PAID ones are marked
-`!new` start a fresh Devin session for the next task
-`!status` show whether Devin is busy, model and session
+`!new` start a fresh Devin session in this channel
+`!status` show whether Devin is busy, the model and this channel's session
 `!doctor` run `devin doctor`
 `!version` run `devin version`
 `!cancel` stop the running task
@@ -58,20 +62,32 @@ class Handler:
             if s.allowed_channel_ids and channel_id not in s.allowed_channel_ids:
                 return False
         return True
-    async def handle(self, author_id, guild_id, channel_id, author_is_bot, display_name, text, reply, attachments=()):
+    async def handle(self, author_id, guild_id, channel_id, author_is_bot, display_name, text, reply, attachments=(), mentioned=False, parent_id=None):
+        """One Discord message. `text` has the bot mention removed. Server channels need `mentioned`;
+        direct messages (no guild) do not. `parent_id` is the channel of a thread."""
         if author_is_bot:
             return
         if not self.is_allowed(author_id, guild_id, channel_id):
             return
+        if guild_id is not None and not mentioned:
+            return
         if not text.strip() and not attachments:
             return
         command = parse_command(text) if text.strip() else None
+        if guild_id is not None and not self._listening(channel_id, parent_id):
+            if command is not None and command[0] == "enable":
+                await self._cmd_enable([], reply, channel_id)
+            else:
+                await reply("This channel is not enabled. Send `@bot !enable` here to make the bot listen in it.")
+            return
         if command is None:
-            await self._prompt(author_id, display_name, text.strip(), reply, list(attachments))
+            await self._prompt(author_id, display_name, text.strip(), reply, list(attachments), channel_id)
             return
         name, args = command
         log.info("command %s from user %s", name, author_id)
-        if name in ("shell", "mcp"):
+        if name in ("enable", "disable", "new", "status"):
+            await getattr(self, f"_cmd_{name}")(args, reply, channel_id)
+        elif name in ("shell", "mcp"):
             await getattr(self, f"_cmd_{name}")(command_rest(text), reply)
         else:
             await getattr(self, f"_cmd_{name}")(args, reply)
@@ -80,7 +96,11 @@ class Handler:
         for chunk in chunk_text(text):
             await reply(chunk)
 
-    async def _prompt(self, author_id, display_name, prompt, reply, attachments=()):
+    def _listening(self, channel_id, parent_id) -> bool:
+        enabled = self.state.enabled_channels
+        return channel_id in enabled or (parent_id is not None and parent_id in enabled)
+
+    async def _prompt(self, author_id, display_name, prompt, reply, attachments, channel_id):
         """Save image attachments (if any), run Devin, and always delete the saved files."""
         inbox = None
         if attachments:
@@ -93,15 +113,15 @@ class Handler:
             elif not prompt:
                 return
         try:
-            await self._run_prompt(author_id, display_name, prompt, reply)
+            await self._run_prompt(author_id, display_name, prompt, reply, channel_id)
         finally:
             if inbox is not None:
                 shutil.rmtree(inbox, ignore_errors=True)
 
-    async def _run_prompt(self, author_id, display_name, prompt, reply):
+    async def _run_prompt(self, author_id, display_name, prompt, reply, channel_id):
         log.info("prompt of %d chars from user %s", len(prompt), author_id)
         st = self.state
-        result = await self.runner.run(prompt, st.model, st.continue_session, display_name)
+        result = await self.runner.run(prompt, st.model, st.sessions.get(channel_id), display_name)
         if result.busy:
             await reply(result.stdout)
             return
@@ -114,8 +134,9 @@ class Handler:
                 msg += "\n" + result.stderr[-1500:]
             await reply(msg)
             return
-        st.continue_session = True
-        st.save()
+        if result.session_id:
+            st.sessions[channel_id] = result.session_id
+            st.save()
         body = result.stdout or "(no output)"
         if result.skipped:
             body += "\n\nNot attached (over 8 MiB or more than 10 files): " + ", ".join(result.skipped)
@@ -166,15 +187,30 @@ class Handler:
         ]
         await self._say(reply, "\n".join(lines) or "No models match.")
 
-    async def _cmd_new(self, args, reply):
+    async def _cmd_new(self, args, reply, channel_id):
         if self.runner.busy:
             await reply("BUSY: cannot start a new session while a task is running. Use `!cancel` first.")
             return
-        self.state.continue_session = False
+        self.state.sessions.pop(channel_id, None)
         self.state.save()
-        await reply("Next task starts a fresh session.")
+        await reply("The next task in this channel starts a fresh session.")
 
-    async def _cmd_status(self, args, reply):
+    async def _cmd_enable(self, args, reply, channel_id):
+        self.state.enabled_channels.add(channel_id)
+        self.state.save()
+        await reply("The bot now listens in this channel. Mention it with `@bot` to ask for something. Use `!disable` to stop.")
+
+    async def _cmd_disable(self, args, reply, channel_id):
+        self.state.enabled_channels.discard(channel_id)
+        self.state.sessions.pop(channel_id, None)
+        self.state.save()
+        await reply("The bot no longer listens in this channel and its Devin session was forgotten.")
+
+    async def _cmd_channels(self, args, reply):
+        ids = sorted(self.state.enabled_channels)
+        await reply("Enabled channels: " + (", ".join(f"<#{i}>" for i in ids) if ids else "none. Use `@bot !enable` in a channel."))
+
+    async def _cmd_status(self, args, reply, channel_id):
         r, st = self.runner, self.state
         if r.busy:
             busy = f"yes, started {int(time.monotonic() - r.started_at)}s ago by {r.who}"
@@ -183,7 +219,7 @@ class Handler:
         await reply(
             f"Busy: {busy}\n"
             f"Model: `{st.model}`\n"
-            f"Next task: {'continue session' if st.continue_session else 'new session'}\n"
+            f"Session in this channel: {'`' + st.sessions[channel_id] + '`' if channel_id in st.sessions else 'none yet, the next task starts one'}\n"
             f"Workdir: `{self.settings.workdir}`"
         )
 

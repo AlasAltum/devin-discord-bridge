@@ -69,7 +69,7 @@ AWS authentication: Terraform and the aws CLI use the standard AWS credential ch
    terraform -chdir=infra output -json log_group_names     # {"<bot>": "/ecs/devin-bridge-<bot>"}
    aws logs tail /ecs/devin-bridge-<bot> --follow
    ```
-   In an allow-listed Discord channel (or DM) send `!status`; the bot replies with model, session and busy state.
+   In a Discord channel mention the bot and enable the channel first: `@bot !enable`. Then `@bot !status` replies with model, session and busy state. In a DM no mention or enable is needed.
    Shell into the container (see "Connecting with SSM" below):
    ```bash
    TASK=$(aws ecs list-tasks --cluster "$CLUSTER" --service-name devin-bridge-<bot> \

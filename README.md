@@ -59,7 +59,13 @@ The VPC is IPv4 only, on purpose: GitHub does not accept IPv6 connections, so ev
 3. Copy the bot token into `discord_bot_tokens` in `infra/terraform.tfvars`.
 4. Invite the bot with the scopes `bot` and `applications.commands` and the permissions View Channel, Send Messages, Attach Files and Read Message History. Without `applications.commands` the `/mcp-add` slash command does not appear. A bot invited earlier must be invited again with the new scope. Slash commands can take a short while to show up, and restarting the Discord client helps.
 5. Enable Developer Mode in Discord and copy your user ID into `allowed_user_ids`.
-6. Use one bot per channel, or restrict a bot with `allowed_guild_ids` and `allowed_channel_ids`. The lists apply to server messages only. Direct messages from allow-listed users are accepted.
+6. In a server the bot ignores every message that does not mention it, and ignores every channel until an allow-listed user runs `@bot !enable` in it (see "How the bot listens"). `allowed_guild_ids` and `allowed_channel_ids` are an optional hard limit on where that can happen. They apply to server messages only. Direct messages from allow-listed users are accepted without a mention or `!enable`.
+
+## How the bot listens
+- **Mention required.** In a server channel the bot only reads messages that start with an @mention of it, for example `@bot !status` or `@bot fix the failing test`. Everything else is ignored, so normal conversation in the channel never reaches Devin. Direct messages need no mention.
+- **Explicit channels.** A new bot listens nowhere. An allow-listed user runs `@bot !enable` in a channel to include it, and `@bot !disable` to remove it. The list is saved on the bot's EFS volume (`/data/bridge/state.json`) and survives restarts. In a channel that is not enabled the bot answers a mention with a one-line hint, and only `!enable` does anything. Users who are not on the allow-list get no reply anywhere. A thread inherits the enabled state of its parent channel.
+- **One Devin session per channel.** Each enabled channel (and each thread, and each direct-message chat) has its own Devin session, so context from one channel does not leak into another. The session ID is saved in `state.json` and resumed with `devin --resume <id>`. `!new` forgets the current channel's session, `!disable` forgets it too, and `!status` shows it. The sessions share one clone of the repository and one task at a time runs per bot, so a second channel asking while Devin is busy gets `BUSY:`.
+- **Model.** The model is chosen per bot, not per channel (`!model`).
 
 ## Commands
 
@@ -71,7 +77,9 @@ Commands start with `!` and are case-insensitive.
 | `!model` | Show the current model |
 | `!model <slug>` | Switch model, kept across restarts. Only slugs from `devin models list` are accepted |
 | `!models [filter]` | List models. Paid ones are marked `PAID` |
-| `!new` | Next task starts a fresh Devin session (refused with `BUSY:` while a task runs) |
+| `!enable`, `!disable` | Make the bot listen in this channel, or stop (this also forgets the channel's Devin session). Only allow-listed users can use them |
+| `!channels` | List the enabled channels |
+| `!new` | Next task in this channel starts a fresh Devin session (refused with `BUSY:` while a task runs) |
 | `!status` | Busy state, model and session |
 | `!doctor` | Run `devin doctor` |
 | `!version` | Run `devin version` |
@@ -80,7 +88,7 @@ Commands start with `!` and are case-insensitive.
 | `/mcp-add` | Slash command (not a `!` command). Opens a private form to add an MCP server that needs secrets (see "MCP servers") |
 | `!shell <command>` | Run a shell command in the repository directory (see "Shell command"). Only listed when enabled |
 
-- Any other message, including an unknown `!foo`, is sent to Devin as a task. Replies longer than 2000 characters are split.
+- Any other message addressed to the bot, including an unknown `!foo`, is sent to Devin as a task. Replies longer than 2000 characters are split.
 - Only one task runs at a time. A second one gets a reply starting with `BUSY:`.
 - Files Devin saves in the outbox (`/data/outbox`) are attached to the reply: top-level regular files up to 8 MiB, at most 10 per message. Larger files are named in the text.
 - Images: see "Images" below.

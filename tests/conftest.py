@@ -21,6 +21,13 @@ Claude
   claude-sonnet     Claude Sonnet  [200K context, $3.00/$15.00 per 1M]
 LIST
     exit 0 ;;
+  list)
+    printf '['; i=0
+    while read -r id; do
+      i=$((i+1)); if [[ $i -gt 1 ]]; then printf ','; fi
+      printf '{"id":"%s","last_activity_at":%d}' "$id" "$i"
+    done < "${FAKE_DEVIN_SESSIONS:-/dev/null}"
+    printf ']\n'; exit 0 ;;
   mcp)
     if [[ -n "${FAKE_DEVIN_LOG:-}" ]]; then
       for a in "$@"; do printf '%s\0' "$a"; done > "$FAKE_DEVIN_LOG"
@@ -34,6 +41,12 @@ LIST
 esac
 if [[ -n "${FAKE_DEVIN_LOG:-}" ]]; then
   for a in "$@"; do printf '%s\0' "$a"; done > "$FAKE_DEVIN_LOG"
+fi
+resume=0
+for a in "$@"; do if [[ "$a" == "-r" ]]; then resume=1; fi; done
+if [[ $resume == 0 && -z "${FAKE_DEVIN_NO_SESSION:-}" && -n "${FAKE_DEVIN_SESSIONS:-}" ]]; then
+  n=0; if [[ -f "$FAKE_DEVIN_SESSIONS" ]]; then n=$(wc -l < "$FAKE_DEVIN_SESSIONS"); fi
+  echo "sess-$((n + 1))" >> "$FAKE_DEVIN_SESSIONS"
 fi
 if [[ -n "${FAKE_DEVIN_OUTBOX_FILE:-}" ]]; then
   printf 'data' > "${FAKE_DEVIN_OUTBOX_DIR}/${FAKE_DEVIN_OUTBOX_FILE}"
@@ -51,8 +64,9 @@ def fake_devin(tmp_path, monkeypatch):
     path.write_text(FAKE_DEVIN)
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("FAKE_DEVIN_LOG", str(tmp_path / "argv.log"))
+    monkeypatch.setenv("FAKE_DEVIN_SESSIONS", str(tmp_path / "sessions.txt"))
     monkeypatch.setenv("FAKE_DEVIN_OUTBOX_DIR", str(tmp_path / "data" / "outbox"))
-    for name in ("FAKE_DEVIN_SLEEP", "FAKE_DEVIN_EXIT", "FAKE_DEVIN_OUTBOX_FILE", "FAKE_DEVIN_OUTPUT", "FAKE_MCP_OUTPUT", "FAKE_MCP_EXIT"):
+    for name in ("FAKE_DEVIN_SLEEP", "FAKE_DEVIN_EXIT", "FAKE_DEVIN_OUTBOX_FILE", "FAKE_DEVIN_OUTPUT", "FAKE_MCP_OUTPUT", "FAKE_MCP_EXIT", "FAKE_DEVIN_NO_SESSION"):
         monkeypatch.delenv(name, raising=False)
     return path
 

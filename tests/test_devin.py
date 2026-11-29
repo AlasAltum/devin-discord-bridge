@@ -25,26 +25,37 @@ def test_parse_models_ignores_noise():
 
 
 def test_argv_has_exact_flags(runner, settings, argv_log):
-    res = asyncio.run(runner.run("do it", "swe-2-1-high", False, "alice"))
+    res = asyncio.run(runner.run("do it", "swe-2-1-high", None, "alice"))
     assert res.returncode == 0 and res.stdout == "fake devin output" and res.stderr == "fake stderr"
     argv = argv_log()
     assert argv[:7] == ["--model", "swe-2-1-high", "--permission-mode", "bypass",
                         "--respect-workspace-trust", "false", "-p"]
-    assert "-c" not in argv
+    assert "-c" not in argv and "-r" not in argv
     prompt = argv[7]
     assert prompt.startswith("[Requested via Discord by alice] do it")
     assert str(settings.outbox) in prompt
 
 
-def test_continue_flag_only_when_requested(runner, argv_log):
-    asyncio.run(runner.run("x", "m", True, "a"))
+def test_resume_flag_only_with_a_session_id(runner, argv_log):
+    res = asyncio.run(runner.run("x", "m", "sess-9", "a"))
     argv = argv_log()
-    assert argv[6:8] == ["-c", "-p"]
+    assert argv[6:9] == ["-r", "sess-9", "-p"] and res.session_id == "sess-9"
+def test_new_session_id_is_discovered(runner):
+    first = asyncio.run(runner.run("x", "m", None, "a"))
+    second = asyncio.run(runner.run("y", "m", None, "a"))
+    assert (first.session_id, second.session_id) == ("sess-1", "sess-2")
+    assert asyncio.run(runner.run("z", "m", "sess-1", "a")).session_id == "sess-1"
+def test_no_session_id_when_the_list_has_no_new_session(runner, monkeypatch):
+    monkeypatch.setenv("FAKE_DEVIN_NO_SESSION", "1")
+    assert asyncio.run(runner.run("x", "m", None, "a")).session_id is None
+def test_failed_run_has_no_session_id(runner, monkeypatch):
+    monkeypatch.setenv("FAKE_DEVIN_EXIT", "2")
+    assert asyncio.run(runner.run("x", "m", None, "a")).session_id is None
 
 
 def test_ansi_stripped(runner, monkeypatch):
     monkeypatch.setenv("FAKE_DEVIN_OUTPUT", "\x1b[31mred\x1b[0m")
-    assert asyncio.run(runner.run("x", "m", False, "a")).stdout == "red"
+    assert asyncio.run(runner.run("x", "m", None, "a")).stdout == "red"
 
 
 def test_missing_binary_reports_127(settings):
@@ -122,7 +133,7 @@ def test_outbox_emptied_before_run_and_files_collected(runner, settings, monkeyp
     (out / "stale_dir").mkdir()
     (out / "stale_dir" / "f").write_text("old")
     monkeypatch.setenv("FAKE_DEVIN_OUTBOX_FILE", "result.png")
-    res = asyncio.run(runner.run("x", "m", False, "a"))
+    res = asyncio.run(runner.run("x", "m", None, "a"))
     assert [p.name for p in res.files] == ["result.png"]
     assert sorted(p.name for p in out.iterdir()) == ["result.png"]
 
@@ -135,7 +146,7 @@ def test_outbox_skips_symlinks_dirs_oversize_and_extra(runner, settings, monkeyp
     async def scenario():
         # Pre-create files after the pre-run cleanup by using the fake's sleep window.
         monkeypatch.setenv("FAKE_DEVIN_SLEEP", "1")
-        task = asyncio.create_task(runner.run("x", "m", False, "a"))
+        task = asyncio.create_task(runner.run("x", "m", None, "a"))
         await asyncio.sleep(0.5)
         (out / "link.txt").symlink_to(secret)
         (out / "subdir").mkdir()

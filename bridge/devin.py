@@ -2,6 +2,7 @@
 
 import asyncio
 import fcntl
+import json
 import logging
 import os
 import re
@@ -36,6 +37,7 @@ class RunResult:
     busy: bool = False
     files: list[Path] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
+    session_id: str | None = None  # Devin session the run used or created
 
 
 def parse_models(text: str) -> list[tuple[str, str, bool]]:
@@ -63,7 +65,7 @@ class Runner:
     def busy(self) -> bool:
         return self._busy
 
-    async def run(self, prompt: str, model: str, continue_session: bool, who: str) -> RunResult:
+    async def run(self, prompt: str, model: str, session_id: str | None, who: str) -> RunResult:
         s = self.settings
         fd = os.open(s.lock_file, os.O_RDWR | os.O_CREAT, 0o600)
         try:
@@ -88,6 +90,7 @@ class Runner:
             skipped: list[str] = []
 
             _empty_dir(s.outbox)
+            known = await self._session_activity() if session_id is None else {}
             full_prompt = (
                 f"[Requested via Discord by {self.who}] {prompt}\n\n"
                 f"[System note] To send images or files back to the user, save them at the top "
@@ -97,7 +100,7 @@ class Runner:
                 s.devin_bin, "--model", model,
                 "--permission-mode", "bypass",
                 "--respect-workspace-trust", "false",
-                *(["-c"] if continue_session else []),
+                *(["-r", session_id] if session_id else []),
                 "-p", full_prompt,
             ]
             try:
@@ -116,7 +119,10 @@ class Runner:
             if not self._cancel_requested:
                 files, skipped = _collect_outbox(s.outbox)
             log.info("devin exited with code %s", proc.returncode)
+            if session_id is None and proc.returncode == 0 and not self._cancel_requested:
+                session_id = await self._new_session(known)
             return RunResult(
+                session_id=session_id,
                 returncode=proc.returncode,
                 stdout=strip_ansi(out.decode(errors="replace")).strip(),
                 stderr=strip_ansi(err.decode(errors="replace")).strip(),
@@ -167,6 +173,24 @@ class Runner:
         if proc.returncode != 0:
             raise RunnerError(f"`devin {' '.join(args)}` exited with code {proc.returncode}: {text[-500:]}")
         return text
+
+    async def _session_activity(self) -> dict[str, float]:
+        """Session ID -> last activity of the sessions in the workdir, `{}` if the list fails."""
+        try:
+            data = json.loads(await self.passthrough(["list", "--format", "json"], cwd=self.settings.workdir))
+            return {str(d["id"]): float(d.get("last_activity_at") or 0) for d in data}
+        except (RunnerError, ValueError, KeyError, TypeError):
+            log.warning("could not list Devin sessions")
+            return {}
+
+    async def _new_session(self, known: dict[str, float]) -> str | None:
+        """The session that appeared since `known` was taken (the most recent one if several)."""
+        now = await self._session_activity()
+        new = [k for k in now if k not in known]
+        if not new:
+            log.warning("no new Devin session found after the run")
+            return None
+        return max(new, key=lambda k: now[k])
 
     async def list_models(self) -> list[tuple[str, str, bool]]:
         return parse_models(await self.passthrough(["models", "list"]))

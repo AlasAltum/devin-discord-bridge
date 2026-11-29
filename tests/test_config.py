@@ -59,11 +59,11 @@ def test_token_not_in_repr():
 def test_state_round_trip(tmp_path):
     path = tmp_path / "bridge" / "state.json"
     st = State.load(path, "default")
-    assert (st.model, st.continue_session) == ("default", False)
-    st.model, st.continue_session = "other", True
+    assert (st.model, st.sessions, st.enabled_channels) == ("default", {}, set())
+    st.model, st.sessions, st.enabled_channels = "other", {5: "plum-bean"}, {5, 6}
     st.save()
     again = State.load(path, "default")
-    assert (again.model, again.continue_session) == ("other", True)
+    assert (again.model, again.sessions, again.enabled_channels) == ("other", {5: "plum-bean"}, {5, 6})
 
 
 def test_corrupt_state_falls_back_without_logging_contents(tmp_path, caplog):
@@ -71,7 +71,7 @@ def test_corrupt_state_falls_back_without_logging_contents(tmp_path, caplog):
     path.write_text("SECRET-GARBAGE{")
     with caplog.at_level(logging.WARNING):
         st = State.load(path, "default")
-    assert (st.model, st.continue_session) == ("default", False)
+    assert (st.model, st.sessions, st.enabled_channels) == ("default", {}, set())
     assert "SECRET-GARBAGE" not in caplog.text
     assert "unreadable" in caplog.text
 

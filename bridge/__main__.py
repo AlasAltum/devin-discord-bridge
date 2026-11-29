@@ -1,6 +1,7 @@
 """Entry point: connects the Handler to Discord. The only module importing discord."""
 
 import logging
+import re
 import sys
 
 import discord
@@ -64,6 +65,11 @@ class McpAddModal(discord.ui.Modal, title="Add MCP server"):
                 await interaction.response.send_message(GENERIC_ERROR, ephemeral=True)
         except discord.HTTPException:
             pass
+def strip_mention(content: str, bot_id: int) -> str:
+    """Remove the @mention of the bot from a message."""
+    return re.sub(rf"<@!?{bot_id}>", "", content).strip()
+
+
 async def mcp_add_command(handler: Handler, interaction: discord.Interaction) -> None:
     """Slash command `/mcp-add`: allow-list check, then open the private form."""
     if not handler.is_allowed(interaction.user.id, interaction.guild_id, interaction.channel_id):
@@ -97,10 +103,15 @@ def main() -> None:
         await mcp_add_command(handler, interaction)
     @client.event
     async def on_message(message: discord.Message) -> None:
+        if message.author.bot:
+            return
+        in_guild = message.guild is not None
+        mentioned = client.user is not None and client.user in message.mentions
+        if in_guild and not mentioned:
+            return  # server channels: only messages that mention the bot
         async def reply(text: str, files=None) -> None:
             attachments = [discord.File(str(f)) for f in files] if files else []
             await message.reply(text, mention_author=False, files=attachments)
-
         async with message.channel.typing():
             await handler.handle(
                 author_id=message.author.id,
@@ -108,11 +119,12 @@ def main() -> None:
                 channel_id=message.channel.id,
                 author_is_bot=message.author.bot,
                 display_name=message.author.display_name,
-                text=message.content,
+                text=strip_mention(message.content, client.user.id) if client.user else message.content,
                 reply=reply,
                 attachments=[IncomingFile(a.filename, a.content_type, a.size, a.read) for a in message.attachments],
+                mentioned=mentioned,
+                parent_id=getattr(message.channel, "parent_id", None),
             )
-
     try:
         client.run(settings.discord_token, log_handler=None)
     except discord.PrivilegedIntentsRequired:

@@ -58,3 +58,9 @@ def test_mcp_add_respects_channel_allow_list(settings, make_handler):
     _run(h, wrong)
     assert ok.response.modal is not None
     assert wrong.response.modal is None and wrong.response.sent[0][1] is True
+
+
+def test_strip_mention_removes_only_the_bot_mention():
+    assert glue.strip_mention("<@42> !status", 42) == "!status"
+    assert glue.strip_mention("<@!42> fix <@7> this", 42) == "fix <@7> this"
+    assert glue.strip_mention("no mention", 42) == "no mention"
