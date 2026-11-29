@@ -12,3 +12,4 @@ backend.hcl
 .env.*
 !.env.example
 colima/
+bootstrap/backend.tf

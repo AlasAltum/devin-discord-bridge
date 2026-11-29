@@ -72,12 +72,6 @@ resource "aws_vpc_security_group_egress_rule" "task_ipv4" {
   cidr_ipv4         = "0.0.0.0/0"
 }
 
-resource "aws_vpc_security_group_egress_rule" "task_ipv6" {
-  security_group_id = aws_security_group.task.id
-  ip_protocol       = "-1"
-  cidr_ipv6         = "::/0"
-}
-
 resource "aws_security_group" "efs" {
   name        = "${var.name}-efs"
   description = "EFS: NFS from the bridge task only"

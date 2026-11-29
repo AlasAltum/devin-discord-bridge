@@ -7,10 +7,9 @@ locals {
 }
 
 resource "aws_vpc" "this" {
-  cidr_block                       = var.vpc_cidr
-  assign_generated_ipv6_cidr_block = true
-  enable_dns_support               = true
-  enable_dns_hostnames             = true
+  cidr_block           = var.vpc_cidr
+  enable_dns_support   = true
+  enable_dns_hostnames = true
 
   tags = { Name = var.name_prefix }
 }
@@ -24,12 +23,10 @@ resource "aws_internet_gateway" "this" {
 resource "aws_subnet" "public" {
   count = var.az_count
 
-  vpc_id                          = aws_vpc.this.id
-  availability_zone               = local.azs[count.index]
-  cidr_block                      = cidrsubnet(var.vpc_cidr, 8, count.index)
-  ipv6_cidr_block                 = cidrsubnet(aws_vpc.this.ipv6_cidr_block, 8, count.index)
-  map_public_ip_on_launch         = true
-  assign_ipv6_address_on_creation = true
+  vpc_id                  = aws_vpc.this.id
+  availability_zone       = local.azs[count.index]
+  cidr_block              = cidrsubnet(var.vpc_cidr, 8, count.index)
+  map_public_ip_on_launch = true
 
   tags = { Name = "${var.name_prefix}-public-${local.azs[count.index]}" }
 }
@@ -37,11 +34,9 @@ resource "aws_subnet" "public" {
 resource "aws_subnet" "private" {
   count = var.az_count
 
-  vpc_id                          = aws_vpc.this.id
-  availability_zone               = local.azs[count.index]
-  cidr_block                      = cidrsubnet(var.vpc_cidr, 8, 100 + count.index)
-  ipv6_cidr_block                 = cidrsubnet(aws_vpc.this.ipv6_cidr_block, 8, 100 + count.index)
-  assign_ipv6_address_on_creation = true
+  vpc_id            = aws_vpc.this.id
+  availability_zone = local.azs[count.index]
+  cidr_block        = cidrsubnet(var.vpc_cidr, 8, 100 + count.index)
 
   tags = { Name = "${var.name_prefix}-private-${local.azs[count.index]}" }
 }
@@ -65,23 +60,12 @@ resource "aws_nat_gateway" "this" {
   depends_on = [aws_internet_gateway.this]
 }
 
-resource "aws_egress_only_internet_gateway" "this" {
-  vpc_id = aws_vpc.this.id
-
-  tags = { Name = var.name_prefix }
-}
-
 resource "aws_route_table" "public" {
   vpc_id = aws_vpc.this.id
 
   route {
     cidr_block = "0.0.0.0/0"
     gateway_id = aws_internet_gateway.this.id
-  }
-
-  route {
-    ipv6_cidr_block = "::/0"
-    gateway_id      = aws_internet_gateway.this.id
   }
 
   tags = { Name = "${var.name_prefix}-public" }
@@ -93,11 +77,6 @@ resource "aws_route_table" "private" {
   route {
     cidr_block     = "0.0.0.0/0"
     nat_gateway_id = aws_nat_gateway.this.id
-  }
-
-  route {
-    ipv6_cidr_block        = "::/0"
-    egress_only_gateway_id = aws_egress_only_internet_gateway.this.id
   }
 
   tags = { Name = "${var.name_prefix}-private" }

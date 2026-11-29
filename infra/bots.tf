@@ -28,5 +28,4 @@ module "bot" {
   log_retention_days             = var.log_retention_days
   secret_recovery_window_in_days = var.secret_recovery_window_in_days
 
-  depends_on = [aws_ecs_account_setting_default.dual_stack_ipv6]
 }

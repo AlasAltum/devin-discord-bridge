@@ -120,7 +120,7 @@ Infra (`infra/variables.tf`):
 | `aws_region` | none | Region to deploy into |
 | `aws_profile` | `null` | Optional AWS CLI named profile; unset uses the standard credential chain |
 | `name_prefix` | `devin-bridge` | Prefix of all names, also ECR repository and cluster name |
-| `vpc_cidr` | `10.20.0.0/16` | VPC IPv4 CIDR (an IPv6 block is assigned by AWS) |
+| `vpc_cidr` | `10.20.0.0/16` | VPC IPv4 CIDR (the VPC is IPv4 only) |
 | `az_count` | `2` | Availability zones (1-3) |
 | `image_tag` | `latest` | Image tag deployed |
 | `service_desired_count` | `1` | Tasks per bot; `0` for the first apply |

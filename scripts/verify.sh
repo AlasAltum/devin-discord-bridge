@@ -32,7 +32,13 @@ grep -q 'encrypted *= *true' modules/bot/main.tf \
 grep -q 'transit_encryption *= *"ENABLED"' modules/bot/main.tf \
   || { echo "ERROR: modules/bot/main.tf lost 'transit_encryption = \"ENABLED\"' on the EFS volume." >&2; exit 1; }
 echo "== terraform fmt"
-terraform fmt -check -recursive
+# Check the committed .tf files only: a local terraform.tfvars is the user's own file.
+find bootstrap infra modules -name '*.tf' -not -path '*/.terraform/*' -print0 | xargs -0 terraform fmt -check
+echo "== no IPv6 in Terraform (GitHub is IPv4 only)"
+if grep -rniE 'ipv6|egress_only|::/0' --include='*.tf' bootstrap infra modules; then
+  echo "ERROR: Terraform must stay IPv4 only." >&2
+  exit 1
+fi
 for root in bootstrap infra; do
   echo "== terraform validate ($root)"
   terraform -chdir="$root" init -backend=false -input=false >/dev/null

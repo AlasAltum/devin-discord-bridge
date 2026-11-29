@@ -36,10 +36,9 @@ Discord gateway  <-- outbound websocket --  Fargate task (private subnet, no inb
                                              |-- Secrets Manager: bot token, Devin credential, GitHub token
                                              '-- ECR: image (pulled at start)
 Private subnet ---- IPv4 ----> NAT gateway (public subnet) ---> Internet gateway
-Private subnet ---- IPv6 ----> egress-only internet gateway
 ```
 
-The VPC has IPv4 and IPv6. Public subnets route to the internet gateway. Private subnets use a NAT gateway for IPv4 and an egress-only gateway for IPv6. The bot keeps an outbound websocket connection to the Discord gateway (it is not an inbound webhook and not HTTP polling). Nothing listens on any port: there is no SSH, no load balancer, no public IP and no inbound security group rule, so neither the bridge nor the Devin CLI is reachable from the internet. Operators connect with ECS Exec (see "Connecting with SSM").
+The VPC is IPv4 only, on purpose: GitHub does not accept IPv6 connections, so every outbound connection (GitHub, Discord, package registries) goes through the NAT gateway. Public subnets route to the internet gateway. Private subnets route to the NAT gateway. The bot keeps an outbound websocket connection to the Discord gateway (it is not an inbound webhook and not HTTP polling). Nothing listens on any port: there is no SSH, no load balancer, no public IP and no inbound security group rule, so neither the bridge nor the Devin CLI is reachable from the internet. Operators connect with ECS Exec (see "Connecting with SSM").
 
 ## Security
 
@@ -205,7 +204,6 @@ An EC2 fallback is not implemented because Fargate is sufficient.
 - The behaviour of `devin mcp` on the Linux image with the credential file written by the entrypoint.
 - A real `terraform apply` of the `ENABLE_SHELL_COMMAND` environment variable.
 - A real `terraform apply` (IAM policies, EFS access point with IAM auth, ECS Exec, empty env var values in the task definition).
-- That Fargate tasks actually receive a dual-stack IPv6 address.
 - That `credentials.toml` needs only the `windsurf_api_key` key.
 - A real Devin run inside the container, and cloning a private repository with `GITHUB_TOKEN`.
 - `scripts/build-push.sh` against a real ECR.
