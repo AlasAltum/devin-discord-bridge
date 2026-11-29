@@ -29,7 +29,7 @@ variable "name_prefix" {
 variable "vpc_cidr" {
   description = "IPv4 CIDR of the VPC. Subnets are carved out as /24 blocks."
   type        = string
-  default     = "10.20.0.0/16"
+  default     = "10.173.0.0/16"
 }
 
 variable "use_existing_vpc" {
@@ -67,7 +67,13 @@ variable "existing_subnet_ids" {
 }
 
 variable "assign_public_ip" {
-  description = "Give the tasks a public IPv4 address. Needed only when the existing subnets have an internet gateway route and no NAT gateway (for example the default VPC). Nothing listens on any port, so tasks stay unreachable from the internet."
+  description = "Give the tasks a public IPv4 address. Needed only when the existing subnets have an internet gateway route and no NAT gateway (for example the default VPC). Only used when use_existing_vpc is true. Nothing listens on any port, so tasks stay unreachable from the internet."
+  type        = bool
+  default     = false
+}
+
+variable "enable_nat_gateway" {
+  description = "false (default): the tasks run in public subnets with a public IPv4 address, no NAT gateway is created and there is no inbound security group rule. true: the tasks run in private subnets and a NAT gateway (about 32 USD a month) carries their outbound traffic. Ignored when use_existing_vpc is true."
   type        = bool
   default     = false
 }

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Template: a Python Discord bot and the Devin CLI in one linux/arm64 Docker image, run as an ECS Fargate service (private subnets, outbound only) and deployed with Terraform.
+Template: a Python Discord bot and the Devin CLI in one linux/arm64 Docker image, run as an ECS Fargate service (public subnets without any inbound rule, outbound only; optional NAT gateway with private subnets) and deployed with Terraform.
 Each entry in `bots` (infra) is one Discord bot, one Fargate service and one EFS volume holding a clone of one repository.
 Read `README.md` for architecture, security and commands. This file is the exact bootstrap sequence.
 
@@ -120,7 +120,8 @@ Infra (`infra/variables.tf`):
 | `aws_region` | none | Region to deploy into |
 | `aws_profile` | `null` | Optional AWS CLI named profile; unset uses the standard credential chain |
 | `name_prefix` | `devin-bridge` | Prefix of all names, also ECR repository and cluster name |
-| `vpc_cidr` | `10.20.0.0/16` | VPC IPv4 CIDR (the VPC is IPv4 only) |
+| `vpc_cidr` | `10.173.0.0/16` | VPC IPv4 CIDR (the VPC is IPv4 only) |
+| `enable_nat_gateway` | `false` | `false`: tasks in public subnets with a public IPv4 address, no NAT gateway, no inbound rule. `true`: tasks in private subnets behind a NAT gateway (about 32 USD a month) |
 | `use_existing_vpc` | `false` | `true`: read an existing VPC and subnets with data blocks and create no network resources (no NAT gateway either) |
 | `existing_vpc_id` | `null` | VPC ID (`vpc-...`), required when `use_existing_vpc` is `true` |
 | `existing_subnet_ids` | `[]` | Subnet IDs of that VPC for the tasks and EFS mount targets, at least one, at most one per availability zone |

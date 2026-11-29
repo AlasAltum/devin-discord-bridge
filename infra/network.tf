@@ -4,6 +4,7 @@ data "aws_availability_zones" "available" {
 
 locals {
   create_network = !var.use_existing_vpc
+  create_nat     = local.create_network && var.enable_nat_gateway
   azs            = slice(data.aws_availability_zones.available.names, 0, var.az_count)
 }
 
@@ -27,6 +28,8 @@ data "aws_subnet" "existing" {
 }
 
 # --- New network (use_existing_vpc = false) ---
+# Default: public subnets only, tasks get a public IPv4 address and no inbound rule exists.
+# With enable_nat_gateway = true: private subnets for the tasks and a NAT gateway for their outbound traffic.
 
 resource "aws_vpc" "this" {
   count                = local.create_network ? 1 : 0
@@ -56,7 +59,7 @@ resource "aws_subnet" "public" {
 }
 
 resource "aws_subnet" "private" {
-  count = local.create_network ? var.az_count : 0
+  count = local.create_nat ? var.az_count : 0
 
   vpc_id            = aws_vpc.this[0].id
   availability_zone = local.azs[count.index]
@@ -70,14 +73,14 @@ resource "aws_subnet" "private" {
 # fails, outbound IPv4 traffic from the other AZs fails too. Use one NAT per AZ
 # if that matters more than the extra hourly cost.
 resource "aws_eip" "nat" {
-  count  = local.create_network ? 1 : 0
+  count  = local.create_nat ? 1 : 0
   domain = "vpc"
 
   tags = { Name = "${var.name_prefix}-nat" }
 }
 
 resource "aws_nat_gateway" "this" {
-  count         = local.create_network ? 1 : 0
+  count         = local.create_nat ? 1 : 0
   allocation_id = aws_eip.nat[0].id
   subnet_id     = aws_subnet.public[0].id
 
@@ -99,7 +102,7 @@ resource "aws_route_table" "public" {
 }
 
 resource "aws_route_table" "private" {
-  count  = local.create_network ? 1 : 0
+  count  = local.create_nat ? 1 : 0
   vpc_id = aws_vpc.this[0].id
 
   route {
@@ -118,14 +121,19 @@ resource "aws_route_table_association" "public" {
 }
 
 resource "aws_route_table_association" "private" {
-  count = local.create_network ? var.az_count : 0
+  count = local.create_nat ? var.az_count : 0
 
   subnet_id      = aws_subnet.private[count.index].id
   route_table_id = aws_route_table.private[0].id
 }
 
 locals {
-  vpc_id          = var.use_existing_vpc ? data.aws_vpc.existing[0].id : aws_vpc.this[0].id
-  task_subnet_ids = var.use_existing_vpc ? [for s in data.aws_subnet.existing : s.id] : aws_subnet.private[*].id
-  nat_public_ip   = local.create_network ? aws_eip.nat[0].public_ip : null
+  vpc_id = var.use_existing_vpc ? data.aws_vpc.existing[0].id : aws_vpc.this[0].id
+  task_subnet_ids = (
+    var.use_existing_vpc ? [for s in data.aws_subnet.existing : s.id] :
+    var.enable_nat_gateway ? aws_subnet.private[*].id : aws_subnet.public[*].id
+  )
+  # A task in a public subnet needs a public IPv4 address to reach the internet.
+  task_public_ip = var.use_existing_vpc ? var.assign_public_ip : !var.enable_nat_gateway
+  nat_public_ip  = local.create_nat ? aws_eip.nat[0].public_ip : null
 }

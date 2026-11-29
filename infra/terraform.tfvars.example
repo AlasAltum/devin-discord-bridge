@@ -10,7 +10,9 @@ aws_region  = "REPLACE_ME" # for example eu-west-1
 # Value of windsurf_api_key from the Devin credentials file. Shared by all bots.
 devin_credential = "REPLACE_ME"
 
-# Network: by default a new VPC with a NAT gateway is created. To use an existing VPC instead
+# Network: by default a new VPC with public subnets is created (no NAT gateway, tasks get a public
+# IPv4 address, there is no inbound rule). Set enable_nat_gateway = true for private subnets + NAT.
+# enable_nat_gateway = false To use an existing VPC instead
 # (nothing network-related is created), set:
 # use_existing_vpc    = true
 # existing_vpc_id     = "vpc-REPLACE_ME"

@@ -24,11 +24,11 @@ output "task_role_arns" {
 }
 
 output "private_subnet_ids" {
-  description = "IDs of the subnets the tasks run in."
+  description = "IDs of the subnets the tasks run in (public subnets, or private ones with enable_nat_gateway = true)."
   value       = local.task_subnet_ids
 }
 
 output "nat_public_ip" {
-  description = "Public IPv4 address all bot traffic leaves from (for allow-lists). Null when an existing VPC is used."
+  description = "Public IPv4 address all bot traffic leaves from (for allow-lists). Null when there is no NAT gateway."
   value       = local.nat_public_ip
 }

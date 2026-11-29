@@ -30,15 +30,16 @@ Quickstart, in order (exact commands in `AGENTS.md`, "Bootstrap, in order"):
 ## Architecture
 
 ```
-Discord gateway  <-- outbound websocket --  Fargate task (private subnet, no inbound)
+Discord gateway  <-- outbound websocket --  Fargate task (public subnet, no inbound rule)
                                              |  python -m bridge  +  devin CLI  +  Node.js, pnpm, uv, gh
                                              |-- EFS (per bot): /data = repo clone, state.json, HOME
                                              |-- Secrets Manager: bot token, Devin credential, GitHub token
                                              '-- ECR: image (pulled at start)
-Private subnet ---- IPv4 ----> NAT gateway (public subnet) ---> Internet gateway
+Task (public IPv4, no inbound rule) ---- IPv4 ----> Internet gateway
+(optional, enable_nat_gateway = true: private subnet ---> NAT gateway ---> Internet gateway)
 ```
 
-The VPC is IPv4 only, on purpose: GitHub does not accept IPv6 connections, so every outbound connection (GitHub, Discord, package registries) goes through the NAT gateway. Public subnets route to the internet gateway. Private subnets route to the NAT gateway. The bot keeps an outbound websocket connection to the Discord gateway (it is not an inbound webhook and not HTTP polling). Nothing listens on any port: there is no SSH, no load balancer, no public IP and no inbound security group rule, so neither the bridge nor the Devin CLI is reachable from the internet. Operators connect with ECS Exec (see "Connecting with SSM"). To use an existing VPC instead, set `use_existing_vpc = true`, `existing_vpc_id` and `existing_subnet_ids` (see below).
+The VPC is IPv4 only, on purpose: GitHub does not accept IPv6 connections, so every outbound connection (GitHub, Discord, package registries) uses IPv4. By default the tasks run in public subnets and get a public IPv4 address, so they reach the internet through the internet gateway and no NAT gateway is needed. The security group has no inbound rule and nothing listens on a port, so the public address cannot be reached: the connection to Discord is opened by the bot, never by Discord. With `enable_nat_gateway = true` the tasks run in private subnets with no public address and a NAT gateway (about 32 USD a month) carries their outbound traffic. The default VPC CIDR is `10.173.0.0/16`, chosen to be unlikely to overlap with other networks; change it with `vpc_cidr`. The bot keeps an outbound websocket connection to the Discord gateway (it is not an inbound webhook and not HTTP polling). Nothing listens on any port: there is no SSH, no load balancer, no public IP and no inbound security group rule, so neither the bridge nor the Devin CLI is reachable from the internet. Operators connect with ECS Exec (see "Connecting with SSM"). To use an existing VPC instead, set `use_existing_vpc = true`, `existing_vpc_id` and `existing_subnet_ids` (see below).
 
 ## Security
 
@@ -175,7 +176,7 @@ aws ecs execute-command --cluster "$CLUSTER" --task "$TASK" --container bridge -
 Replace `devin-bridge` with `name_prefix` if you changed it.
 
 ## Existing VPC
-By default Terraform creates a new VPC with public and private subnets, an internet gateway and a NAT gateway. With `use_existing_vpc = true` it reads the VPC and subnets you name through data blocks and creates no network resources, including no NAT gateway:
+By default Terraform creates a new VPC with public subnets and an internet gateway (and, with `enable_nat_gateway = true`, private subnets and a NAT gateway). With `use_existing_vpc = true` it reads the VPC and subnets you name through data blocks and creates no network resources, including no NAT gateway:
 ```hcl
 use_existing_vpc    = true
 existing_vpc_id     = "vpc-0123456789abcdef0"
@@ -189,7 +190,7 @@ existing_subnet_ids = ["subnet-0123456789abcdef0"] # at most one per availabilit
 
 ## Cost
 
-Per bot: one Fargate task (default 1 vCPU, 4 GiB), one EFS file system, secrets and logs. Shared: one NAT gateway with an Elastic IP (only when Terraform creates the VPC), billed hourly plus per GB, which is usually the largest fixed cost. Use `az_count = 1` to reduce subnets.
+Per bot: one Fargate task (default 1 vCPU, 4 GiB), one EFS file system, secrets and logs. Each task with a public IPv4 address is billed for that address (about 0.005 USD per hour at the time of writing). Only with `enable_nat_gateway = true`: one NAT gateway with an Elastic IP, billed hourly plus per GB, which is then the largest fixed cost. Use `az_count = 1` to reduce subnets.
 
 ## Operations
 
