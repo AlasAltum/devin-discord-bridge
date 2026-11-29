@@ -48,6 +48,12 @@ if [[ "$new_hash" != "$old_hash" || ! -f "$cred_file" ]]; then
   )
 fi
 
+# Global Devin rules (AGENTS.md in the user config directory): how to send files back to Discord.
+# Written at every start; the user's own rules go in AGENTS.local.md next to it.
+rules_template="${DEVIN_RULES_TEMPLATE:-/usr/local/share/devin-bridge/AGENTS.md}"
+[[ -f "$rules_template" ]] || fail "Devin rules template $rules_template is missing"
+mkdir -p "$HOME/.config/devin"
+sed "s|{{DATA_DIR}}|$DATA_DIR|g" "$rules_template" >"$HOME/.config/devin/AGENTS.md"
 git config --global user.name 'Devin Bridge'
 git config --global user.email 'devin-bridge@users.noreply.github.com'
 if [[ -n "${GITHUB_TOKEN:-}" ]]; then

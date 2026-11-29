@@ -92,7 +92,7 @@ class Runner:
         proc = None
         try:
             self._busy = True
-            self.who = " ".join(who.split())
+            self.who = " ".join(who.replace("[", "").replace("]", "").split())
             self.started_at = time.monotonic()
             self._cancel_requested = False
             await self._notify()
@@ -101,11 +101,7 @@ class Runner:
 
             _empty_dir(s.outbox)
             known = await self._session_activity(workdir) if session_id is None else {}
-            full_prompt = (
-                f"[Requested via Discord by {self.who}] {prompt}\n\n"
-                f"[System note] To send images or files back to the user, save them at the top "
-                f"level of {s.outbox} (absolute path) and mention their names in your answer."
-            )
+            full_prompt = f"[{self.who}] {prompt}"
             argv = [
                 s.devin_bin, "--model", model,
                 "--permission-mode", "bypass",

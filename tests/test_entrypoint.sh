@@ -32,6 +32,7 @@ run_ep() {
   OUT=$(env -i PATH="$TMP/bin:$PATH" DATA_DIR="$DATA_DIR" HOME="$HOME" \
     GIT_CONFIG_GLOBAL="$HOME/.gitconfig" \
     DISCORD_BOT_TOKEN=fake_discord DEVIN_CREDENTIAL=fake_credential_value \
+    DEVIN_RULES_TEMPLATE="${RULES_TEMPLATE:-$ROOT/docker/devin-agents.md}" \
     DISCORD_ALLOWED_USER_IDS=1,2 REPO_URL=https://example.com/o/r.git \
     DEVIN_MODEL=swe-2-1-high "$@" "$ENTRYPOINT" "${EP_CMD:-python}" 2>"$TMP/err") || RC=$?
   ERR=$(cat "$TMP/err")
@@ -67,6 +68,19 @@ new_env dollar_cred
 run_ep 'DEVIN_CREDENTIAL=prefix-token$eyJhbGci.payload_x.sig-y'
 check "credential with \$ accepted" test "$RC" -eq 0
 check "credential with \$ written verbatim" test "$(cat "$HOME/.local/share/devin/credentials.toml")" = 'windsurf_api_key = "prefix-token$eyJhbGci.payload_x.sig-y"'
+new_env rules
+run_ep
+rules="$HOME/.config/devin/AGENTS.md"
+check "global Devin rules written" test -f "$rules"
+check "rules name the outbox of this DATA_DIR" grep -qF "$DATA_DIR/outbox" "$rules"
+check "rules placeholder replaced" bash -c '! grep -q "{{" "$1"' _ "$rules"
+echo "my own edit" >"$rules"
+run_ep
+check "rules rewritten at every start" bash -c '! grep -q "my own edit" "$1"' _ "$rules"
+new_env no_rules_template
+RULES_TEMPLATE=/nonexistent/AGENTS.md run_ep
+check "missing rules template fails fast" test "$RC" -ne 0
+check "missing rules template is named" bash -c '[[ $1 == *"rules template"* ]]' _ "$ERR"
 new_env stale_inbox
 mkdir -p "$DATA_DIR/inbox/leftover" && touch "$DATA_DIR/inbox/leftover/image-1.png"
 run_ep

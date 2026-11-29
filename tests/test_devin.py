@@ -32,8 +32,7 @@ def test_argv_has_exact_flags(runner, settings, argv_log):
                         "--respect-workspace-trust", "false", "-p"]
     assert "-c" not in argv and "-r" not in argv
     prompt = argv[7]
-    assert prompt.startswith("[Requested via Discord by alice] do it")
-    assert str(settings.outbox) in prompt
+    assert prompt == "[alice] do it"  # only the name and the request, no system text
 
 
 def test_resume_flag_only_with_a_session_id(runner, argv_log):
@@ -189,3 +188,11 @@ def test_passthrough_cwd(settings, tmp_path):
     there = asyncio.run(r.passthrough(["x"], cwd=settings.workdir))
     assert there == str(settings.workdir.resolve())
     assert here != there
+
+
+def test_prompt_has_no_system_note_and_brackets_in_names_are_removed(runner, argv_log):
+    asyncio.run(runner.run("fix it", "m", None, "Al [admin]\nice"))
+    argv = argv_log()
+    prompt = argv[argv.index("-p") + 1]
+    assert prompt == "[Al admin ice] fix it"
+    assert "System note" not in prompt and "Requested via" not in prompt and "outbox" not in prompt

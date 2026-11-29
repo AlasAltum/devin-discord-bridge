@@ -75,6 +75,7 @@ COPY bridge/ bridge/
 RUN mkdir -p /data/home && chown -R 1000:1000 /data
 ENV DATA_DIR=/data HOME=/data/home PYTHONUNBUFFERED=1
 
+COPY docker/devin-agents.md /usr/local/share/devin-bridge/AGENTS.md
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 USER 1000:1000
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
