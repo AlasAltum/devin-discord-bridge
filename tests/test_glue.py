@@ -64,6 +64,7 @@ def test_strip_mention_removes_only_the_bot_mention():
     assert glue.strip_mention("<@42> !status", 42) == "!status"
     assert glue.strip_mention("<@!42> fix <@7> this", 42) == "fix <@7> this"
     assert glue.strip_mention("no mention", 42) == "no mention"
+    assert glue.strip_mention("<@&900> do it <@&901>", 42, {900}) == "do it <@&901>"
 
 
 def test_busy_presence_is_do_not_disturb_with_queue_count():
@@ -71,3 +72,71 @@ def test_busy_presence_is_do_not_disturb_with_queue_count():
     assert status == discord.Status.dnd and activity.name == "Working on a task"
     assert glue.busy_presence(True, 3)[1].name == "Working on a task (+3 queued)"
     assert glue.busy_presence(False, 0) == (discord.Status.online, None)
+
+
+# --- whole message path with fake Discord objects ---
+
+from types import SimpleNamespace as NS
+
+BOT_ID, MY_ROLE = 42, 900
+
+
+class FakeMessage:
+    def __init__(self, content, *, user=1, guild=7, channel=100, mentions=(), role_mentions=(), bot=False, attachments=()):
+        self.content = content
+        self.author = NS(id=user, bot=bot, display_name="alice")
+        self.guild = NS(id=guild, me=NS(roles=[NS(id=guild), NS(id=MY_ROLE)])) if guild else None
+        self.channel = NS(id=channel, name="general", typing=_Typing)
+        self.mentions = [NS(id=i) for i in mentions]
+        self.role_mentions = [NS(id=i) for i in role_mentions]
+        self.attachments = list(attachments)
+        self.sent = []
+
+    async def reply(self, text, mention_author=False, files=()):
+        self.sent.append(text)
+
+
+class _Typing:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+
+def deliver(handler, message):
+    asyncio.run(glue.handle_message(BOT_ID, handler, message))
+    return message.sent
+
+
+def test_user_mention_reaches_the_bot(make_handler):
+    h = make_handler()
+    deliver(h, FakeMessage(f"<@{BOT_ID}> !enable", mentions=[BOT_ID]))
+    assert 100 in h.state.enabled_channels
+
+
+def test_role_mention_of_the_bot_works_too(make_handler):
+    h = make_handler()
+    sent = deliver(h, FakeMessage(f"<@&{MY_ROLE}> !enable", role_mentions=[MY_ROLE]))
+    assert "listens in this channel" in sent[0] and 100 in h.state.enabled_channels
+
+
+def test_other_roles_and_users_are_not_the_bot(make_handler):
+    h = make_handler()
+    assert deliver(h, FakeMessage("<@&555> !enable", role_mentions=[555])) == []
+    assert deliver(h, FakeMessage("<@77> !enable", mentions=[77])) == []
+    assert deliver(h, FakeMessage("!enable")) == []
+    assert h.state.enabled_channels == set()
+
+
+def test_plain_prompt_after_a_role_mention_runs_devin(make_handler):
+    h = make_handler()
+    deliver(h, FakeMessage(f"<@{BOT_ID}> !enable", mentions=[BOT_ID]))
+    sent = deliver(h, FakeMessage(f"<@&{MY_ROLE}> Can you do it?", role_mentions=[MY_ROLE]))
+    assert sent == ["fake devin output"]
+
+
+def test_direct_message_needs_no_mention_and_bots_are_ignored(make_handler):
+    h = make_handler()
+    assert deliver(h, FakeMessage("hello", guild=None, channel=55)) == ["fake devin output"]
+    assert deliver(h, FakeMessage(f"<@{BOT_ID}> hi", mentions=[BOT_ID], bot=True)) == []

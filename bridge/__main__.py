@@ -73,9 +73,54 @@ def busy_presence(busy: bool, queued: int) -> tuple[discord.Status, discord.Acti
     return discord.Status.dnd, discord.Game(name=text)
 
 
-def strip_mention(content: str, bot_id: int) -> str:
-    """Remove the @mention of the bot from a message."""
-    return re.sub(rf"<@!?{bot_id}>", "", content).strip()
+def my_role_ids(message) -> set[int]:
+    """IDs of the bot's own roles in the message's server (Discord creates one role per bot)."""
+    guild = message.guild
+    me = getattr(guild, "me", None)
+    return {r.id for r in getattr(me, "roles", [])} if guild is not None else set()
+
+
+def bot_mentioned(message, bot_id: int) -> bool:
+    """True when the message mentions the bot, either as a user (@bot) or through its role."""
+    if any(m.id == bot_id for m in message.mentions):
+        return True
+    return bool(my_role_ids(message) & {r.id for r in message.role_mentions})
+
+
+def strip_mention(content: str, bot_id: int, role_ids=()) -> str:
+    """Remove the @mention of the bot (user or role form) from a message."""
+    content = re.sub(rf"<@!?{bot_id}>", "", content)
+    for role_id in role_ids:
+        content = content.replace(f"<@&{role_id}>", "")
+    return content.strip()
+
+
+async def handle_message(bot_id: int, handler: Handler, message) -> None:
+    """One Discord message: server channels need a mention of the bot, direct messages do not."""
+    if message.author.bot:
+        return
+    in_guild = message.guild is not None
+    mentioned = bot_mentioned(message, bot_id)
+    if in_guild and not mentioned:
+        return
+    log.info("message for the bot from user %s in channel %s", message.author.id, message.channel.id)
+    async def reply(text: str, files=None) -> None:
+        attachments = [discord.File(str(f)) for f in files] if files else []
+        await message.reply(text, mention_author=False, files=attachments)
+    async with message.channel.typing():
+        await handler.handle(
+            author_id=message.author.id,
+            guild_id=message.guild.id if in_guild else None,
+            channel_id=message.channel.id,
+            author_is_bot=message.author.bot,
+            display_name=message.author.display_name,
+            text=strip_mention(message.content, bot_id, my_role_ids(message)),
+            reply=reply,
+            attachments=[IncomingFile(a.filename, a.content_type, a.size, a.read) for a in message.attachments],
+            mentioned=mentioned,
+            parent_id=getattr(message.channel, "parent_id", None),
+            channel_name=getattr(message.channel, "name", None),
+        )
 
 
 async def mcp_add_command(handler: Handler, interaction: discord.Interaction) -> None:
@@ -121,29 +166,9 @@ def main() -> None:
         await mcp_add_command(handler, interaction)
     @client.event
     async def on_message(message: discord.Message) -> None:
-        if message.author.bot:
-            return
-        in_guild = message.guild is not None
-        mentioned = client.user is not None and client.user in message.mentions
-        if in_guild and not mentioned:
-            return  # server channels: only messages that mention the bot
-        async def reply(text: str, files=None) -> None:
-            attachments = [discord.File(str(f)) for f in files] if files else []
-            await message.reply(text, mention_author=False, files=attachments)
-        async with message.channel.typing():
-            await handler.handle(
-                author_id=message.author.id,
-                guild_id=message.guild.id if message.guild else None,
-                channel_id=message.channel.id,
-                author_is_bot=message.author.bot,
-                display_name=message.author.display_name,
-                text=strip_mention(message.content, client.user.id) if client.user else message.content,
-                reply=reply,
-                attachments=[IncomingFile(a.filename, a.content_type, a.size, a.read) for a in message.attachments],
-                mentioned=mentioned,
-                parent_id=getattr(message.channel, "parent_id", None),
-                channel_name=getattr(message.channel, "name", None),
-            )
+        if client.user is not None:
+            await handle_message(client.user.id, handler, message)
+
     try:
         client.run(settings.discord_token, log_handler=None)
     except discord.PrivilegedIntentsRequired:

@@ -94,8 +94,10 @@ class Handler:
             return False
         if guild_id is not None:
             if s.allowed_guild_ids and guild_id not in s.allowed_guild_ids:
+                log.info("ignored message: server %s is not in the allow-list", guild_id)
                 return False
             if s.allowed_channel_ids and channel_id not in s.allowed_channel_ids:
+                log.info("ignored message: channel %s is not in the allow-list", channel_id)
                 return False
         return True
     async def handle(self, author_id, guild_id, channel_id, author_is_bot, display_name, text, reply, attachments=(), mentioned=False, parent_id=None, channel_name=None):
@@ -115,6 +117,7 @@ class Handler:
             if command is not None and command[0] == "enable":
                 await self._cmd_enable(command[1], reply, ctx)
             else:
+                log.info("message in channel %s, which is not enabled", channel_id)
                 await reply("This channel is not enabled. Send `@bot !enable` here to make the bot listen in it.")
             return
         if command is None:
