@@ -35,13 +35,11 @@ bots = {
     # What Devin may do in AWS (task role). Default: nothing extra. See README,
     # "IAM permissions of the agent". Never attach AdministratorAccess.
     # task_role_managed_policy_arns = ["arn:aws:iam::aws:policy/ReadOnlyAccess"]
-    # task_role_inline_policy_json = jsonencode({
-    #   Version = "2012-10-17"
-    #   Statement = [{
-    #     Effect   = "Allow"
-    #     Action   = ["s3:GetObject"]
-    #     Resource = ["arn:aws:s3:::REPLACE_ME/*"]
-    #   }]
-    # })
+    # tfvars files cannot call functions such as jsonencode(), so the policy is a JSON string.
+    # Recommended together with ReadOnlyAccess: deny the Terraform state bucket, because the state
+    # contains secrets and ReadOnlyAccess can read S3 objects.
+    # task_role_inline_policy_json = <<-EOT
+    #   {"Version":"2012-10-17","Statement":[{"Sid":"DenyTerraformState","Effect":"Deny","Action":"s3:*","Resource":["arn:aws:s3:::REPLACE_ME","arn:aws:s3:::REPLACE_ME/*"]}]}
+    # EOT
   }
 }

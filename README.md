@@ -144,6 +144,7 @@ CloudWatch Logs write, ECR pull and SSM channel permissions are already handled.
 
 Default: no extra permissions. Devin runs with all tools auto-approved and every allow-listed Discord user can use whatever the task role allows. Recommendation:
 - If the agent needs to inspect AWS, add `arn:aws:iam::aws:policy/ReadOnlyAccess`, or a narrower read-only policy through `task_role_inline_policy_json`.
+- `ReadOnlyAccess` can read S3 objects, and the Terraform state in the state bucket contains the Discord token and the Devin credential. When you attach it, also add an inline policy that denies `s3:*` on the state bucket and its objects (an explicit deny overrides the allow). See the example below and in `infra/terraform.tfvars.example`.
 - Never attach AdministratorAccess or policies with write, delete or IAM actions.
 - Scope inline policies to specific resources when possible.
 - Use one bot per trust level.
@@ -155,18 +156,13 @@ bots = {
     repo_url                      = "https://github.com/OWNER/REPO.git"
     allowed_user_ids              = ["123456789012345678"]
     task_role_managed_policy_arns = ["arn:aws:iam::aws:policy/ReadOnlyAccess"]
-    task_role_inline_policy_json = jsonencode({
-      Version = "2012-10-17"
-      Statement = [{
-        Effect   = "Allow"
-        Action   = ["s3:GetObject"]
-        Resource = ["arn:aws:s3:::EXAMPLE-BUCKET/*"]
-      }]
-    })
+    task_role_inline_policy_json = <<-EOT
+      {"Version":"2012-10-17","Statement":[{"Sid":"DenyTerraformState","Effect":"Deny","Action":"s3:*","Resource":["arn:aws:s3:::STATE-BUCKET","arn:aws:s3:::STATE-BUCKET/*"]}]}
+    EOT
   }
 }
 ```
-`task_role_managed_policy_arns` takes at most 10 policy ARNs. The task role ARNs are in the `task_role_arns` output, so more policies can also be attached outside Terraform.
+The inline policy is a JSON string (a heredoc), because `.tfvars` files cannot call functions such as `jsonencode()`. `task_role_managed_policy_arns` takes at most 10 policy ARNs. The task role ARNs are in the `task_role_arns` output, so more policies can also be attached outside Terraform.
 
 ## Connecting with SSM
 

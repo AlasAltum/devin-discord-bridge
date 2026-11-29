@@ -75,6 +75,24 @@ tf_var_check ok "{\"a\":{$base,\"enable_shell_command\":false}}"
 tf_var_check fail "{\"a\":{$base,\"enable_shell_command\":\"maybe\"}}"
 tf_var_check ok "{\"a\":{$base}}" "some-profile"
 tf_var_check fail "{\"a\":{$base}}" ""
+# A tfvars file cannot call jsonencode(); the documented heredoc form must pass the JSON validation.
+cat >"$vdir/heredoc.tfvars" <<'TFVARS'
+aws_region         = "eu-west-1"
+devin_credential   = "x"
+discord_bot_tokens = { a = "t" }
+bots = {
+  a = {
+    repo_url                      = "https://github.com/o/r.git"
+    allowed_user_ids              = ["1"]
+    task_role_managed_policy_arns = ["arn:aws:iam::aws:policy/ReadOnlyAccess"]
+    task_role_inline_policy_json  = <<-EOT
+      {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"s3:*","Resource":["arn:aws:s3:::b","arn:aws:s3:::b/*"]}]}
+    EOT
+  }
+}
+TFVARS
+out=$(echo 'keys(var.bots)' | terraform -chdir="$vdir" console -var-file="$vdir/heredoc.tfvars" 2>&1 || true)
+if [[ "$out" == *"Error:"* ]]; then echo "ERROR: heredoc tfvars example rejected" >&2; echo "$out" >&2; exit 1; fi
 echo "== bash -n"
 bash -n scripts/*.sh docker/entrypoint.sh
 
