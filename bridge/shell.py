@@ -32,7 +32,7 @@ class ShellRunner:
     def busy(self) -> bool:
         return self._busy
 
-    async def run(self, command: str) -> ShellResult:
+    async def run(self, command: str, cwd=None) -> ShellResult:
         if self._busy:
             return ShellResult(busy=True)
         self._busy = True  # set before the first await: two calls cannot both start
@@ -43,7 +43,7 @@ class ShellRunner:
             try:
                 proc = await asyncio.create_subprocess_exec(
                     "bash", "-c", command,
-                    cwd=s.workdir,
+                    cwd=cwd or s.workdir,
                     start_new_session=True,
                     stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE,

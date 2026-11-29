@@ -51,6 +51,10 @@ class Settings:
         return self.data_dir / "bridge" / "state.json"
 
     @property
+    def channels_dir(self) -> Path:
+        return self.data_dir / "workspace" / "channels"
+
+    @property
     def inbox(self) -> Path:
         return self.data_dir / "inbox"
 
@@ -119,6 +123,7 @@ class State:
     """Saved on disk: the model, the channels the bot listens to, and one Devin session per channel."""
     model: str
     enabled_channels: set[int] = field(default_factory=set)
+    repos: dict[int, str] = field(default_factory=dict)  # channel id -> repository folder, relative to the channels folder
     sessions: dict[int, str] = field(default_factory=dict)  # channel id -> Devin session id
     path: Path | None = field(default=None, repr=False, compare=False)
 
@@ -133,11 +138,12 @@ class State:
             state.model = model
             state.enabled_channels = {int(c) for c in data.get("enabled_channels", [])}
             state.sessions = {int(k): v for k, v in data.get("sessions", {}).items() if isinstance(v, str) and v}
+            state.repos = {int(k): v for k, v in data.get("repos", {}).items() if isinstance(v, str) and v}
         except FileNotFoundError:
             pass
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             log.warning("state file %s is unreadable, using defaults", path)
-            state.model, state.enabled_channels, state.sessions = default_model, set(), {}
+            state.model, state.enabled_channels, state.sessions, state.repos = default_model, set(), {}, {}
         return state
 
     def save(self) -> None:
@@ -151,6 +157,7 @@ class State:
                         "model": self.model,
                         "enabled_channels": sorted(self.enabled_channels),
                         "sessions": {str(k): v for k, v in self.sessions.items()},
+                        "repos": {str(k): v for k, v in self.repos.items()},
                     },
                     f,
                 )

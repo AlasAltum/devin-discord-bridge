@@ -142,6 +142,7 @@ def main() -> None:
                 attachments=[IncomingFile(a.filename, a.content_type, a.size, a.read) for a in message.attachments],
                 mentioned=mentioned,
                 parent_id=getattr(message.channel, "parent_id", None),
+                channel_name=getattr(message.channel, "name", None),
             )
     try:
         client.run(settings.discord_token, log_handler=None)

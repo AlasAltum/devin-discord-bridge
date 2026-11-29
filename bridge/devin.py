@@ -73,8 +73,9 @@ class Runner:
     def busy(self) -> bool:
         return self._busy
 
-    async def run(self, prompt: str, model: str, session_id: str | None, who: str) -> RunResult:
+    async def run(self, prompt: str, model: str, session_id: str | None, who: str, workdir: Path | None = None) -> RunResult:
         s = self.settings
+        workdir = workdir or s.workdir
         fd = os.open(s.lock_file, os.O_RDWR | os.O_CREAT, 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -99,7 +100,7 @@ class Runner:
             skipped: list[str] = []
 
             _empty_dir(s.outbox)
-            known = await self._session_activity() if session_id is None else {}
+            known = await self._session_activity(workdir) if session_id is None else {}
             full_prompt = (
                 f"[Requested via Discord by {self.who}] {prompt}\n\n"
                 f"[System note] To send images or files back to the user, save them at the top "
@@ -115,7 +116,7 @@ class Runner:
             try:
                 proc = await asyncio.create_subprocess_exec(
                     *argv,
-                    cwd=s.workdir,
+                    cwd=workdir,
                     start_new_session=True,
                     stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE,
@@ -129,7 +130,7 @@ class Runner:
                 files, skipped = _collect_outbox(s.outbox)
             log.info("devin exited with code %s", proc.returncode)
             if session_id is None and proc.returncode == 0 and not self._cancel_requested:
-                session_id = await self._new_session(known)
+                session_id = await self._new_session(known, workdir)
             return RunResult(
                 session_id=session_id,
                 returncode=proc.returncode,
@@ -184,18 +185,18 @@ class Runner:
             raise RunnerError(f"`devin {' '.join(args)}` exited with code {proc.returncode}: {text[-500:]}")
         return text
 
-    async def _session_activity(self) -> dict[str, float]:
+    async def _session_activity(self, workdir: Path) -> dict[str, float]:
         """Session ID -> last activity of the sessions in the workdir, `{}` if the list fails."""
         try:
-            data = json.loads(await self.passthrough(["list", "--format", "json"], cwd=self.settings.workdir))
+            data = json.loads(await self.passthrough(["list", "--format", "json"], cwd=workdir))
             return {str(d["id"]): float(d.get("last_activity_at") or 0) for d in data}
         except (RunnerError, ValueError, KeyError, TypeError):
             log.warning("could not list Devin sessions")
             return {}
 
-    async def _new_session(self, known: dict[str, float]) -> str | None:
+    async def _new_session(self, known: dict[str, float], workdir: Path) -> str | None:
         """The session that appeared since `known` was taken (the most recent one if several)."""
-        now = await self._session_activity()
+        now = await self._session_activity(workdir)
         new = [k for k in now if k not in known]
         if not new:
             log.warning("no new Devin session found after the run")

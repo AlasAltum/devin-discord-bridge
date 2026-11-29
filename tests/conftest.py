@@ -41,6 +41,7 @@ LIST
 esac
 if [[ -n "${FAKE_DEVIN_LOG:-}" ]]; then
   for a in "$@"; do printf '%s\0' "$a"; done > "$FAKE_DEVIN_LOG"
+  pwd -P > "${FAKE_DEVIN_LOG}.cwd"
 fi
 resume=0
 for a in "$@"; do if [[ "$a" == "-r" ]]; then resume=1; fi; done
@@ -101,6 +102,14 @@ def make_handler(settings):
         return Handler(settings, state, Runner(settings))
 
     return make
+
+
+@pytest.fixture
+def cwd_log(tmp_path):
+    def read():
+        p = tmp_path / "argv.log.cwd"
+        return p.read_text().strip() if p.exists() else None
+    return read
 
 
 @pytest.fixture

@@ -2,7 +2,7 @@
 
 import re
 
-COMMANDS = {"help", "model", "models", "new", "status", "doctor", "version", "cancel", "shell", "mcp", "enable", "disable", "channels", "queue"}
+COMMANDS = {"help", "model", "models", "new", "status", "doctor", "version", "cancel", "shell", "mcp", "enable", "disable", "channels", "queue", "repo"}
 _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 

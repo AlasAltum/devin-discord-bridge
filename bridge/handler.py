@@ -11,6 +11,7 @@ from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import repos
 from .config import Settings, State
 from .devin import Runner, RunnerError
 from .images import prompt_with_images, save_images
@@ -28,7 +29,8 @@ SLUG = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
 HELP = """In a server channel, start your message with an @mention of the bot. In a direct message no mention is needed.
 Messages that are not commands are sent to Devin as a task. Each channel has its own Devin session.
-`!enable` listen in this channel (the bot ignores channels until you do this)
+`!enable [repo-url]` listen in this channel with its own repository: a new empty one, or a clone of the https URL (the bot ignores channels until you do this)
+`!repo` show this channel's repository
 `!disable` stop listening in this channel
 `!channels` list the enabled channels
 `!help` this list
@@ -54,12 +56,22 @@ HELP_SHELL = "\n`!shell <command>` run a shell command in the workdir (independe
 
 
 @dataclass
+class Ctx:
+    """Where a message came from."""
+    channel_id: int
+    parent_id: int | None = None
+    guild_id: int | None = None
+    name: str | None = None
+
+
+@dataclass
 class Queued:
     author_id: int
     name: str
     prompt: str
     reply: object
     channel_id: int
+    workdir: Path
     preview: str = ""
     inbox: Path | None = None
 
@@ -86,7 +98,7 @@ class Handler:
             if s.allowed_channel_ids and channel_id not in s.allowed_channel_ids:
                 return False
         return True
-    async def handle(self, author_id, guild_id, channel_id, author_is_bot, display_name, text, reply, attachments=(), mentioned=False, parent_id=None):
+    async def handle(self, author_id, guild_id, channel_id, author_is_bot, display_name, text, reply, attachments=(), mentioned=False, parent_id=None, channel_name=None):
         """One Discord message. `text` has the bot mention removed. Server channels need `mentioned`;
         direct messages (no guild) do not. `parent_id` is the channel of a thread."""
         if author_is_bot:
@@ -98,26 +110,29 @@ class Handler:
         if not text.strip() and not attachments:
             return
         command = parse_command(text) if text.strip() else None
+        ctx = Ctx(channel_id, parent_id, guild_id, channel_name)
         if guild_id is not None and not self._listening(channel_id, parent_id):
             if command is not None and command[0] == "enable":
-                await self._cmd_enable([], reply, channel_id)
+                await self._cmd_enable(command[1], reply, ctx)
             else:
                 await reply("This channel is not enabled. Send `@bot !enable` here to make the bot listen in it.")
             return
         if command is None:
-            await self._prompt(author_id, display_name, text.strip(), reply, list(attachments), channel_id)
+            workdir = await self._workdir(ctx)
+            await self._prompt(author_id, display_name, text.strip(), reply, list(attachments), channel_id, workdir)
             return
         name, args = command
         log.info("command %s from user %s", name, author_id)
         if name == "queue":
-            await self._cmd_queue(command_rest(text), reply, channel_id, author_id, display_name, list(attachments))
-        elif name in ("enable", "disable", "new", "status"):
-            await getattr(self, f"_cmd_{name}")(args, reply, channel_id)
-        elif name in ("shell", "mcp"):
-            await getattr(self, f"_cmd_{name}")(command_rest(text), reply)
+            await self._cmd_queue(command_rest(text), reply, ctx, author_id, display_name, list(attachments))
+        elif name == "shell":
+            await self._cmd_shell(command_rest(text), reply, ctx)
+        elif name in ("enable", "disable", "new", "status", "repo"):
+            await getattr(self, f"_cmd_{name}")(args, reply, ctx)
+        elif name == "mcp":
+            await self._cmd_mcp(command_rest(text), reply)
         else:
             await getattr(self, f"_cmd_{name}")(args, reply)
-
     async def _say(self, reply, text: str):
         await self._send(reply, text)
 
@@ -149,7 +164,32 @@ class Handler:
         enabled = self.state.enabled_channels
         return channel_id in enabled or (parent_id is not None and parent_id in enabled)
 
-    async def _prompt(self, author_id, display_name, prompt, reply, attachments, channel_id):
+    def _owner(self, ctx: Ctx) -> int:
+        """The enabled channel whose repository this message uses (a thread uses its parent's)."""
+        enabled = self.state.enabled_channels
+        if ctx.channel_id in enabled or ctx.parent_id is None or ctx.parent_id not in enabled:
+            return ctx.channel_id
+        return ctx.parent_id
+
+    async def _workdir(self, ctx: Ctx) -> Path:
+        """The repository folder for this message. Direct messages use the default repository;
+        each server channel has its own, created empty the first time it is needed."""
+        if ctx.guild_id is None:
+            return self.settings.workdir
+        owner = self._owner(ctx)
+        rel = self.state.repos.get(owner) or repos.folder_name(ctx.name if owner == ctx.channel_id else None, owner)
+        path = self.settings.channels_dir / rel
+        try:
+            await repos.init_repo(path)
+        except repos.RepoError as e:
+            log.error("repository setup failed: %s", type(e).__name__)
+            raise
+        if self.state.repos.get(owner) != rel:
+            self.state.repos[owner] = rel
+            self.state.save()
+        return path
+
+    async def _prompt(self, author_id, display_name, prompt, reply, attachments, channel_id, workdir):
         """Save image attachments (if any), run Devin, and always delete the saved files."""
         inbox = None
         if attachments:
@@ -162,17 +202,17 @@ class Handler:
             elif not prompt:
                 return
         try:
-            await self._run_prompt(author_id, display_name, prompt, reply, channel_id)
+            await self._run_prompt(author_id, display_name, prompt, reply, channel_id, workdir)
         finally:
             if inbox is not None:
                 shutil.rmtree(inbox, ignore_errors=True)
 
-    async def _run_prompt(self, author_id, display_name, prompt, reply, channel_id, queued=False) -> bool:
+    async def _run_prompt(self, author_id, display_name, prompt, reply, channel_id, workdir, queued=False) -> bool:
         """Run one prompt and answer. Returns True when Devin was busy and nothing was answered
         (only for `queued` prompts, which retry later); a busy plain prompt gets a BUSY reply."""
         log.info("prompt of %d chars from user %s", len(prompt), author_id)
         st = self.state
-        result = await self.runner.run(prompt, st.model, st.sessions.get(channel_id), display_name)
+        result = await self.runner.run(prompt, st.model, st.sessions.get(channel_id), display_name, workdir)
         if result.busy:
             if queued:
                 return True
@@ -214,7 +254,7 @@ class Handler:
         if item.inbox is not None:
             shutil.rmtree(item.inbox, ignore_errors=True)
 
-    async def _cmd_queue(self, rest, reply, channel_id, author_id, display_name, attachments):
+    async def _cmd_queue(self, rest, reply, ctx, author_id, display_name, attachments):
         rest = rest.strip()
         if rest.lower() == "clear":
             count = len(self._queue)
@@ -244,7 +284,7 @@ class Handler:
             elif not rest:
                 return
         ahead = len(self._queue) + (1 if self.runner.busy or self._worker is not None else 0)
-        self._queue.append(Queued(author_id, display_name, prompt, reply, channel_id, preview, inbox))
+        self._queue.append(Queued(author_id, display_name, prompt, reply, ctx.channel_id, await self._workdir(ctx), preview, inbox))
         log.info("queued prompt of %d chars from user %s (%d ahead)", len(prompt), author_id, ahead)
         if ahead:
             await reply(f"Queued. {ahead} task(s) run before it. I will answer here when it runs.")
@@ -258,7 +298,7 @@ class Handler:
             while self._queue:
                 item = self._queue.popleft()
                 try:
-                    busy = await self._run_prompt(item.author_id, item.name, item.prompt, item.reply, item.channel_id, queued=True)
+                    busy = await self._run_prompt(item.author_id, item.name, item.prompt, item.reply, item.channel_id, item.workdir, queued=True)
                 except Exception as e:  # one failing prompt must not stop the queue
                     log.error("queued prompt failed: %s", type(e).__name__)
                     busy = False
@@ -313,7 +353,8 @@ class Handler:
         ]
         await self._say(reply, "\n".join(lines) or "No models match.")
 
-    async def _cmd_new(self, args, reply, channel_id):
+    async def _cmd_new(self, args, reply, ctx):
+        channel_id = ctx.channel_id
         if self.runner.busy:
             await reply("BUSY: cannot start a new session while a task is running. Use `!cancel` first.")
             return
@@ -321,22 +362,46 @@ class Handler:
         self.state.save()
         await reply("The next task in this channel starts a fresh session.")
 
-    async def _cmd_enable(self, args, reply, channel_id):
-        self.state.enabled_channels.add(channel_id)
+    async def _cmd_enable(self, args, reply, ctx):
+        """Listen in this channel. `!enable` makes a new empty repository for it, `!enable <url>` clones one."""
+        key = ctx.channel_id
+        rel = self.state.repos.get(key) or repos.folder_name(ctx.name, key)
+        path = self.settings.channels_dir / rel
+        existing = (path / ".git").exists()
+        try:
+            if args:
+                url = repos.validate_url(args[0])
+                if existing:
+                    await reply("This channel already has a repository, so the URL was not cloned. Use `!repo` to see it, or remove it first.")
+                else:
+                    await reply("Cloning the repository...")
+                    await repos.clone_repo(url, path)
+            else:
+                await repos.init_repo(path)
+        except repos.RepoError as e:
+            await reply(f"Could not set up the repository: {e}")
+            return
+        self.state.repos[key] = rel
+        self.state.enabled_channels.add(key)
         self.state.save()
-        await reply("The bot now listens in this channel. Mention it with `@bot` to ask for something. Use `!disable` to stop.")
+        how = "an existing repository" if existing else ("a clone" if args else "a new empty repository")
+        await reply(f"The bot now listens in this channel, with {how} in `{rel}` and its own Devin session. Mention it with `@bot` to ask for something. Use `!disable` to stop.")
 
-    async def _cmd_disable(self, args, reply, channel_id):
-        self.state.enabled_channels.discard(channel_id)
-        self.state.sessions.pop(channel_id, None)
+    async def _cmd_disable(self, args, reply, ctx):
+        self.state.enabled_channels.discard(ctx.channel_id)
+        self.state.sessions.pop(ctx.channel_id, None)
         self.state.save()
-        await reply("The bot no longer listens in this channel and its Devin session was forgotten.")
+        await reply("The bot no longer listens in this channel and its Devin session was forgotten. The repository folder is kept, `!enable` uses it again.")
+
+    async def _cmd_repo(self, args, reply, ctx):
+        await self._say(reply, await repos.describe(await self._workdir(ctx)))
 
     async def _cmd_channels(self, args, reply):
         ids = sorted(self.state.enabled_channels)
         await reply("Enabled channels: " + (", ".join(f"<#{i}>" for i in ids) if ids else "none. Use `@bot !enable` in a channel."))
 
-    async def _cmd_status(self, args, reply, channel_id):
+    async def _cmd_status(self, args, reply, ctx):
+        channel_id = ctx.channel_id
         r, st = self.runner, self.state
         if r.busy:
             busy = f"yes, started {int(time.monotonic() - r.started_at)}s ago by {r.who}"
@@ -345,9 +410,10 @@ class Handler:
         await reply(
             f"Busy: {busy}\n"
             f"Queued prompts: {len(self._queue)}\n"
+            f"Repository: `{self.state.repos.get(self._owner(ctx), 'default')}`\n"
             f"Model: `{st.model}`\n"
             f"Session in this channel: {'`' + st.sessions[channel_id] + '`' if channel_id in st.sessions else 'none yet, the next task starts one'}\n"
-            f"Workdir: `{self.settings.workdir}`"
+            f"Workdir: `{await self._workdir(ctx)}`"
         )
 
     async def _passthrough(self, args, reply):
@@ -370,7 +436,7 @@ class Handler:
         if not (devin_stopped or shell_stopped):
             await reply("Nothing is running.")
 
-    async def _cmd_shell(self, rest, reply):
+    async def _cmd_shell(self, rest, reply, ctx):
         s = self.settings
         if not s.enable_shell_command:
             await reply("The !shell command is disabled on this bot (ENABLE_SHELL_COMMAND=false).")
@@ -380,7 +446,7 @@ class Handler:
             return
         if ENV_DUMP.search(rest):
             await reply(SHELL_ENV_WARNING)
-        result = await self.shell.run(rest)
+        result = await self.shell.run(rest, await self._workdir(ctx))
         if result.busy:
             await reply("BUSY: a shell command is already running. Wait for it or use `!cancel`.")
             return
