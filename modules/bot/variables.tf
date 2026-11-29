@@ -13,6 +13,12 @@ variable "vpc_id" {
   type        = string
 }
 
+variable "assign_public_ip" {
+  description = "Give the tasks a public IPv4 address. Only needed in subnets that route to an internet gateway and have no NAT gateway."
+  type        = bool
+  default     = false
+}
+
 variable "private_subnet_ids" {
   description = "Private subnets for the tasks and the EFS mount targets."
   type        = list(string)

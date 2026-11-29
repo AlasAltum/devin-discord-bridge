@@ -32,8 +32,48 @@ variable "vpc_cidr" {
   default     = "10.20.0.0/16"
 }
 
+variable "use_existing_vpc" {
+  description = "true: use the VPC and subnets given below (read with data blocks, nothing network-related is created, including no NAT gateway). false: create a new VPC with public and private subnets, an internet gateway and a NAT gateway."
+  type        = bool
+  default     = false
+}
+
+variable "existing_vpc_id" {
+  description = "ID of the existing VPC (vpc-...). Required when use_existing_vpc is true."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.existing_vpc_id == null || can(regex("^vpc-[0-9a-f]+$", var.existing_vpc_id))
+    error_message = "existing_vpc_id must look like vpc-0123456789abcdef0."
+  }
+  validation {
+    condition     = !var.use_existing_vpc || var.existing_vpc_id != null
+    error_message = "existing_vpc_id is required when use_existing_vpc is true."
+  }
+}
+
+variable "existing_subnet_ids" {
+  description = "Subnets of the existing VPC the tasks and the EFS mount targets use (one per availability zone is enough). They need outbound internet access: a NAT gateway route, or set assign_public_ip = true in subnets that route to an internet gateway."
+  type        = list(string)
+  default     = []
+  validation {
+    condition     = alltrue([for s in var.existing_subnet_ids : can(regex("^subnet-[0-9a-f]+$", s))])
+    error_message = "existing_subnet_ids must be subnet IDs like subnet-0123456789abcdef0."
+  }
+  validation {
+    condition     = !var.use_existing_vpc || length(var.existing_subnet_ids) > 0
+    error_message = "existing_subnet_ids must list at least one subnet when use_existing_vpc is true."
+  }
+}
+
+variable "assign_public_ip" {
+  description = "Give the tasks a public IPv4 address. Needed only when the existing subnets have an internet gateway route and no NAT gateway (for example the default VPC). Nothing listens on any port, so tasks stay unreachable from the internet."
+  type        = bool
+  default     = false
+}
+
 variable "az_count" {
-  description = "Number of availability zones (one public and one private subnet each)."
+  description = "Number of availability zones (one public and one private subnet each). Ignored when use_existing_vpc is true."
   type        = number
   default     = 1
 

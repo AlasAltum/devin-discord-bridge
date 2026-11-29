@@ -10,6 +10,13 @@ aws_region  = "REPLACE_ME" # for example eu-west-1
 # Value of windsurf_api_key from the Devin credentials file. Shared by all bots.
 devin_credential = "REPLACE_ME"
 
+# Network: by default a new VPC with a NAT gateway is created. To use an existing VPC instead
+# (nothing network-related is created), set:
+# use_existing_vpc    = true
+# existing_vpc_id     = "vpc-REPLACE_ME"
+# existing_subnet_ids = ["subnet-REPLACE_ME"] # at most one per availability zone
+# Needed only when those subnets route to an internet gateway and have no NAT gateway:
+# assign_public_ip    = true
 # One entry per key in `bots` below.
 discord_bot_tokens = {
   example = "REPLACE_ME"

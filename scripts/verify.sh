@@ -93,6 +93,21 @@ bots = {
 TFVARS
 out=$(echo 'keys(var.bots)' | terraform -chdir="$vdir" console -var-file="$vdir/heredoc.tfvars" 2>&1 || true)
 if [[ "$out" == *"Error:"* ]]; then echo "ERROR: heredoc tfvars example rejected" >&2; echo "$out" >&2; exit 1; fi
+# Existing VPC switch: needs a VPC ID and at least one subnet.
+net_check() { # net_check <ok|fail> VAR=value...
+  local want="$1" out; shift
+  out=$(echo 'keys(var.bots)' | env TF_VAR_aws_region=eu-west-1 TF_VAR_devin_credential=x \
+    'TF_VAR_discord_bot_tokens={"a":"t"}' "TF_VAR_bots={\"a\":{$base}}" "$@" terraform -chdir="$vdir" console 2>&1 || true)
+  if [[ "$want" == ok && "$out" == *"Error:"* ]] || [[ "$want" == fail && "$out" != *"Invalid value for"* ]]; then
+    echo "ERROR: network variable validation: expected $want for: $*" >&2; echo "$out" >&2; exit 1
+  fi
+}
+net_check ok TF_VAR_use_existing_vpc=false
+net_check ok TF_VAR_use_existing_vpc=true TF_VAR_existing_vpc_id=vpc-0abc123 'TF_VAR_existing_subnet_ids=["subnet-0abc123"]'
+net_check fail TF_VAR_use_existing_vpc=true
+net_check fail TF_VAR_use_existing_vpc=true TF_VAR_existing_vpc_id=vpc-0abc123
+net_check fail TF_VAR_use_existing_vpc=true TF_VAR_existing_vpc_id=not-a-vpc 'TF_VAR_existing_subnet_ids=["subnet-0abc123"]'
+net_check fail TF_VAR_use_existing_vpc=true TF_VAR_existing_vpc_id=vpc-0abc123 'TF_VAR_existing_subnet_ids=["nope"]'
 echo "== bash -n"
 bash -n scripts/*.sh docker/entrypoint.sh
 

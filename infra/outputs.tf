@@ -24,11 +24,11 @@ output "task_role_arns" {
 }
 
 output "private_subnet_ids" {
-  description = "IDs of the private subnets the tasks run in."
-  value       = aws_subnet.private[*].id
+  description = "IDs of the subnets the tasks run in."
+  value       = local.task_subnet_ids
 }
 
 output "nat_public_ip" {
-  description = "Public IPv4 address all bot traffic leaves from (for allow-lists)."
-  value       = aws_eip.nat.public_ip
+  description = "Public IPv4 address all bot traffic leaves from (for allow-lists). Null when an existing VPC is used."
+  value       = local.nat_public_ip
 }

@@ -3,10 +3,33 @@ data "aws_availability_zones" "available" {
 }
 
 locals {
-  azs = slice(data.aws_availability_zones.available.names, 0, var.az_count)
+  create_network = !var.use_existing_vpc
+  azs            = slice(data.aws_availability_zones.available.names, 0, var.az_count)
 }
 
+# --- Existing network (use_existing_vpc = true): nothing is created, the VPC and subnets are read. ---
+
+data "aws_vpc" "existing" {
+  count = var.use_existing_vpc ? 1 : 0
+  id    = var.existing_vpc_id
+}
+
+data "aws_subnet" "existing" {
+  for_each = var.use_existing_vpc ? toset(var.existing_subnet_ids) : toset([])
+  id       = each.value
+
+  lifecycle {
+    postcondition {
+      condition     = self.vpc_id == var.existing_vpc_id
+      error_message = "Subnet ${each.value} is not in the VPC ${var.existing_vpc_id}."
+    }
+  }
+}
+
+# --- New network (use_existing_vpc = false) ---
+
 resource "aws_vpc" "this" {
+  count                = local.create_network ? 1 : 0
   cidr_block           = var.vpc_cidr
   enable_dns_support   = true
   enable_dns_hostnames = true
@@ -15,15 +38,16 @@ resource "aws_vpc" "this" {
 }
 
 resource "aws_internet_gateway" "this" {
-  vpc_id = aws_vpc.this.id
+  count  = local.create_network ? 1 : 0
+  vpc_id = aws_vpc.this[0].id
 
   tags = { Name = var.name_prefix }
 }
 
 resource "aws_subnet" "public" {
-  count = var.az_count
+  count = local.create_network ? var.az_count : 0
 
-  vpc_id                  = aws_vpc.this.id
+  vpc_id                  = aws_vpc.this[0].id
   availability_zone       = local.azs[count.index]
   cidr_block              = cidrsubnet(var.vpc_cidr, 8, count.index)
   map_public_ip_on_launch = true
@@ -32,9 +56,9 @@ resource "aws_subnet" "public" {
 }
 
 resource "aws_subnet" "private" {
-  count = var.az_count
+  count = local.create_network ? var.az_count : 0
 
-  vpc_id            = aws_vpc.this.id
+  vpc_id            = aws_vpc.this[0].id
   availability_zone = local.azs[count.index]
   cidr_block        = cidrsubnet(var.vpc_cidr, 8, 100 + count.index)
 
@@ -46,13 +70,15 @@ resource "aws_subnet" "private" {
 # fails, outbound IPv4 traffic from the other AZs fails too. Use one NAT per AZ
 # if that matters more than the extra hourly cost.
 resource "aws_eip" "nat" {
+  count  = local.create_network ? 1 : 0
   domain = "vpc"
 
   tags = { Name = "${var.name_prefix}-nat" }
 }
 
 resource "aws_nat_gateway" "this" {
-  allocation_id = aws_eip.nat.id
+  count         = local.create_network ? 1 : 0
+  allocation_id = aws_eip.nat[0].id
   subnet_id     = aws_subnet.public[0].id
 
   tags = { Name = var.name_prefix }
@@ -61,37 +87,45 @@ resource "aws_nat_gateway" "this" {
 }
 
 resource "aws_route_table" "public" {
-  vpc_id = aws_vpc.this.id
+  count  = local.create_network ? 1 : 0
+  vpc_id = aws_vpc.this[0].id
 
   route {
     cidr_block = "0.0.0.0/0"
-    gateway_id = aws_internet_gateway.this.id
+    gateway_id = aws_internet_gateway.this[0].id
   }
 
   tags = { Name = "${var.name_prefix}-public" }
 }
 
 resource "aws_route_table" "private" {
-  vpc_id = aws_vpc.this.id
+  count  = local.create_network ? 1 : 0
+  vpc_id = aws_vpc.this[0].id
 
   route {
     cidr_block     = "0.0.0.0/0"
-    nat_gateway_id = aws_nat_gateway.this.id
+    nat_gateway_id = aws_nat_gateway.this[0].id
   }
 
   tags = { Name = "${var.name_prefix}-private" }
 }
 
 resource "aws_route_table_association" "public" {
-  count = var.az_count
+  count = local.create_network ? var.az_count : 0
 
   subnet_id      = aws_subnet.public[count.index].id
-  route_table_id = aws_route_table.public.id
+  route_table_id = aws_route_table.public[0].id
 }
 
 resource "aws_route_table_association" "private" {
-  count = var.az_count
+  count = local.create_network ? var.az_count : 0
 
   subnet_id      = aws_subnet.private[count.index].id
-  route_table_id = aws_route_table.private.id
+  route_table_id = aws_route_table.private[0].id
+}
+
+locals {
+  vpc_id          = var.use_existing_vpc ? data.aws_vpc.existing[0].id : aws_vpc.this[0].id
+  task_subnet_ids = var.use_existing_vpc ? [for s in data.aws_subnet.existing : s.id] : aws_subnet.private[*].id
+  nat_public_ip   = local.create_network ? aws_eip.nat[0].public_ip : null
 }

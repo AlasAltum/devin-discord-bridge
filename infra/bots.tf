@@ -4,8 +4,9 @@ module "bot" {
 
   name               = "${var.name_prefix}-${each.key}"
   cluster_arn        = aws_ecs_cluster.this.arn
-  vpc_id             = aws_vpc.this.id
-  private_subnet_ids = aws_subnet.private[*].id
+  vpc_id             = local.vpc_id
+  private_subnet_ids = local.task_subnet_ids
+  assign_public_ip   = var.assign_public_ip
   image              = "${aws_ecr_repository.this.repository_url}:${var.image_tag}"
   desired_count      = var.service_desired_count
   cpu                = each.value.cpu
