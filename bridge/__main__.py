@@ -8,6 +8,7 @@ import discord
 from .config import ConfigError, Settings, State
 from .devin import Runner
 from .handler import Handler
+from .images import IncomingFile
 
 
 log = logging.getLogger("bridge")
@@ -109,6 +110,7 @@ def main() -> None:
                 display_name=message.author.display_name,
                 text=message.content,
                 reply=reply,
+                attachments=[IncomingFile(a.filename, a.content_type, a.size, a.read) for a in message.attachments],
             )
 
     try:

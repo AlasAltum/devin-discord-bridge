@@ -3,10 +3,13 @@
 import logging
 import os
 import re
+import shutil
 import time
+import uuid
 
 from .config import Settings, State
 from .devin import Runner, RunnerError
+from .images import prompt_with_images, save_images
 from .mcp import McpInputError, parse_form, parse_text
 from .shell import ShellRunner
 from .text import chunk_text, command_rest, parse_command, scrub
@@ -55,17 +58,16 @@ class Handler:
             if s.allowed_channel_ids and channel_id not in s.allowed_channel_ids:
                 return False
         return True
-    async def handle(self, author_id, guild_id, channel_id, author_is_bot, display_name, text, reply):
+    async def handle(self, author_id, guild_id, channel_id, author_is_bot, display_name, text, reply, attachments=()):
         if author_is_bot:
             return
         if not self.is_allowed(author_id, guild_id, channel_id):
             return
-        if not text.strip():
+        if not text.strip() and not attachments:
             return
-
-        command = parse_command(text)
+        command = parse_command(text) if text.strip() else None
         if command is None:
-            await self._prompt(author_id, display_name, text.strip(), reply)
+            await self._prompt(author_id, display_name, text.strip(), reply, list(attachments))
             return
         name, args = command
         log.info("command %s from user %s", name, author_id)
@@ -78,7 +80,25 @@ class Handler:
         for chunk in chunk_text(text):
             await reply(chunk)
 
-    async def _prompt(self, author_id, display_name, prompt, reply):
+    async def _prompt(self, author_id, display_name, prompt, reply, attachments=()):
+        """Save image attachments (if any), run Devin, and always delete the saved files."""
+        inbox = None
+        if attachments:
+            inbox = self.settings.inbox / uuid.uuid4().hex
+            paths, notes = await save_images(attachments, inbox)
+            if notes:
+                await reply("Skipped attachments: " + "; ".join(notes))
+            if paths:
+                prompt = prompt_with_images(prompt, paths)
+            elif not prompt:
+                return
+        try:
+            await self._run_prompt(author_id, display_name, prompt, reply)
+        finally:
+            if inbox is not None:
+                shutil.rmtree(inbox, ignore_errors=True)
+
+    async def _run_prompt(self, author_id, display_name, prompt, reply):
         log.info("prompt of %d chars from user %s", len(prompt), author_id)
         st = self.state
         result = await self.runner.run(prompt, st.model, st.continue_session, display_name)

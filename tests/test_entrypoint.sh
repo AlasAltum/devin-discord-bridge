@@ -67,6 +67,10 @@ new_env dollar_cred
 run_ep 'DEVIN_CREDENTIAL=prefix-token$eyJhbGci.payload_x.sig-y'
 check "credential with \$ accepted" test "$RC" -eq 0
 check "credential with \$ written verbatim" test "$(cat "$HOME/.local/share/devin/credentials.toml")" = 'windsurf_api_key = "prefix-token$eyJhbGci.payload_x.sig-y"'
+new_env stale_inbox
+mkdir -p "$DATA_DIR/inbox/leftover" && touch "$DATA_DIR/inbox/leftover/image-1.png"
+run_ep
+check "stale inbox removed at start" test ! -e "$DATA_DIR/inbox/leftover"
 new_env bad_ids
 run_ep DISCORD_ALLOWED_USER_IDS=1,abc
 check "non-numeric user IDs rejected" test "$RC" -ne 0

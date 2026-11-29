@@ -66,6 +66,7 @@ if [[ ! -d "$workdir/.git" ]]; then
     || fail "git clone of REPO_URL failed (check the URL and, for private repos, GITHUB_TOKEN)"
 fi
 
+rm -rf "$DATA_DIR/inbox" # leftovers of a crashed run
 mkdir -p "$DATA_DIR/bridge" "$DATA_DIR/outbox"
 export DEVIN_WORKDIR="$workdir"
 

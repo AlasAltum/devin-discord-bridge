@@ -82,6 +82,7 @@ Commands start with `!` and are case-insensitive.
 - Any other message, including an unknown `!foo`, is sent to Devin as a task. Replies longer than 2000 characters are split.
 - Only one task runs at a time. A second one gets a reply starting with `BUSY:`.
 - Files Devin saves in the outbox (`/data/outbox`) are attached to the reply: top-level regular files up to 8 MiB, at most 10 per message. Larger files are named in the text.
+- Images: see "Images" below.
 - Model precedence: the Terraform `devin_model` (default `swe-2-1-high`) seeds the model on first start. After `!model <slug>` is used, the saved value in `/data/bridge/state.json` wins over Terraform.
 - Some models are paid. Check `!models` before switching, because `!model` warns for paid models but does not block them.
 
@@ -95,6 +96,10 @@ Commands start with `!` and are case-insensitive.
 - The command inherits the container environment, including the Discord, Devin and GitHub secrets. The bridge never logs the command text. Use `!shell` only in private channels. If a command dumps the environment (`env`, `printenv`, `/proc/*/environ`), the bot first replies that this is not recommended. The values of `DISCORD_BOT_TOKEN`, `DEVIN_CREDENTIAL`, `GITHUB_TOKEN` and `GH_TOKEN` are replaced by `***` in the output. This masking is a safety net for accidents. It matches those exact values, so a command that encodes, splits or transforms a secret can still reveal it.
 - Switch: `bots.<key>.enable_shell_command = false` in `infra/terraform.tfvars` sets `ENABLE_SHELL_COMMAND=false`. The command then answers that it is disabled, runs nothing, is not forwarded to Devin and is absent from `!help`. Values other than `true` or `false` stop the bot at startup.
 
+### Images
+- **Discord to Devin:** attach up to 5 images (PNG, JPEG, GIF or WebP, up to 10 MiB each) to a message, with or without text. The bridge downloads them over HTTPS, checks the file content (not the name or the type the sender claims), saves them under generated names in `/data/inbox/<random>/`, and adds their absolute paths to the prompt so Devin opens them with its file tools. The files are deleted when the run ends, and `/data/inbox` is emptied at container start. Skipped attachments (not an image, too large, more than 5, failed download) are listed in a reply. Attachments on `!` commands are ignored. The same allow-list applies. Images are sent to Devin's servers like the rest of the prompt.
+- **Devin to Discord:** the prompt tells Devin to save images (and any other file) in `/data/outbox`. They are attached to the reply (see above). Discord's upload limit depends on the server's boost level, so a larger file than the server accepts is not delivered.
+- Whether Devin can read an image depends on the selected model. It was checked with `swe-2-1-high` on the Devin CLI version in the image.
 ## MCP servers
 Devin reads MCP servers from its user config. The bridge manages them with the `devin mcp` CLI, as argument lists without a shell. There are two ways to add one:
 - Servers without secrets, with text commands:
@@ -198,12 +203,11 @@ An EC2 fallback is not implemented because Fargate is sufficient.
 
 ## Not verified
 
-- A real Discord login and the Message Content intent behaviour.
+- A real Discord login and the Message Content intent behaviour, including a real attachment download from the Discord CDN.
 - Real registration of the `/mcp-add` slash command and a real modal submission in Discord.
 - A real MCP server round trip (an MCP server added with `!mcp` or `/mcp-add` and used by Devin).
 - The behaviour of `devin mcp` on the Linux image with the credential file written by the entrypoint.
 - A real `terraform apply` of the `ENABLE_SHELL_COMMAND` environment variable.
 - A real `terraform apply` (IAM policies, EFS access point with IAM auth, ECS Exec, empty env var values in the task definition).
-- That `credentials.toml` needs only the `windsurf_api_key` key.
-- A real Devin run inside the container, and cloning a private repository with `GITHUB_TOKEN`.
+- Cloning a private repository with `GITHUB_TOKEN`.
 - `scripts/build-push.sh` against a real ECR.

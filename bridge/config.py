@@ -51,6 +51,10 @@ class Settings:
         return self.data_dir / "bridge" / "state.json"
 
     @property
+    def inbox(self) -> Path:
+        return self.data_dir / "inbox"
+
+    @property
     def outbox(self) -> Path:
         return self.data_dir / "outbox"
 
