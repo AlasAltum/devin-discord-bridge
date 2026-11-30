@@ -183,3 +183,84 @@ def test_queued_prompt_runs_in_its_channel_repository(settings, make_handler, mo
         await h.wait_idle()
     asyncio.run(scenario())
     assert Path(cwd_log()) == (settings.channels_dir / h.state.repos[200]).resolve()
+
+
+# --- !git-clone ---
+
+def _source_repo(tmp_path):
+    src = tmp_path / "src"
+    asyncio.run(repos.init_repo(src))
+    (src / "README.md").write_text("project")
+    git("add", ".", cwd=src)
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "first", cwd=src)
+    return src
+
+
+def test_git_clone_downloads_into_the_channel_folder_and_enables_it(monkeypatch, tmp_path, settings, make_handler):
+    monkeypatch.setattr(repos, "validate_url", lambda u: u)  # allow a local path as the "URL"
+    src = _source_repo(tmp_path)
+    h = make_handler()
+    out = ask(h, f"!git-clone {src}", 100).joined
+    assert "Cloning" in out and "Cloned into" in out and "first" in out
+    path = settings.channels_dir / h.state.repos[100]
+    assert (path / "README.md").read_text() == "project"
+    assert 100 in h.state.enabled_channels
+
+
+def test_git_clone_replaces_the_empty_repository_from_enable_and_resets_the_session(monkeypatch, tmp_path, settings, make_handler):
+    monkeypatch.setattr(repos, "validate_url", lambda u: u)
+    src = _source_repo(tmp_path)
+    h = make_handler()
+    ask(h, "!enable", 100)
+    h.state.sessions[100] = "old-session"
+    ask(h, f"!git-clone {src}", 100)
+    assert (settings.channels_dir / h.state.repos[100] / "README.md").exists()
+    assert 100 not in h.state.sessions
+
+
+def test_git_clone_never_overwrites_a_channel_that_has_work(monkeypatch, tmp_path, settings, make_handler):
+    monkeypatch.setattr(repos, "validate_url", lambda u: u)
+    src = _source_repo(tmp_path)
+    h = make_handler()
+    ask(h, "!enable", 100)
+    path = settings.channels_dir / h.state.repos[100]
+    (path / "mine.txt").write_text("my work")
+    out = ask(h, f"!git-clone {src}", 100).joined
+    assert "already has a repository with work in it" in out
+    assert (path / "mine.txt").read_text() == "my work"
+    # a committed repository is protected too
+    ask(h, "!enable", 200)
+    other = settings.channels_dir / h.state.repos[200]
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "x", cwd=other)
+    assert "work in it" in ask(h, f"!git-clone {src}", 200).joined
+
+
+def test_git_clone_usage_bad_url_and_direct_messages(make_handler):
+    h = make_handler()
+    assert "Usage" in ask(h, "!git-clone", 100).joined
+    assert "https://" in ask(h, "!git-clone http://x.test/r", 100).joined
+    assert h.state.enabled_channels == set()
+    dm = send(h, "!git-clone https://github.com/o/r.git", guild=None, channel=55, mentioned=False)
+    assert "server channel" in dm.joined
+
+
+def test_git_clone_failure_enables_nothing(monkeypatch, make_handler):
+    async def boom(url, path):
+        raise repos.RepoError("`git clone` failed: repository not found")
+    monkeypatch.setattr(repos, "clone_repo", boom)
+    h = make_handler()
+    assert "repository not found" in ask(h, "!git-clone https://github.com/o/missing.git", 100).joined
+    assert h.state.enabled_channels == set()
+
+
+def test_unlisted_user_cannot_clone(make_handler):
+    h = make_handler()
+    assert ask(h, "!git-clone https://github.com/o/r.git", 100, user=2).items == []
+
+
+def test_pristine_check(tmp_path):
+    path = tmp_path / "p"
+    asyncio.run(repos.init_repo(path))
+    assert asyncio.run(repos.is_pristine(path)) is True
+    (path / "f").write_text("x")
+    assert asyncio.run(repos.is_pristine(path)) is False

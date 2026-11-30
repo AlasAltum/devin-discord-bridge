@@ -71,6 +71,16 @@ async def clone_repo(url: str, path: Path) -> None:
         raise
 
 
+async def is_pristine(path: Path) -> bool:
+    """True for a repository that was just created: no commits and no files besides .git."""
+    try:
+        await _git("rev-parse", "--verify", "-q", "HEAD", cwd=path)
+        return False  # has a commit
+    except RepoError:
+        pass
+    return not [p for p in path.iterdir() if p.name != ".git"]
+
+
 async def describe(path: Path) -> str:
     """Remote, branch and last commit of the repository, for `!repo`."""
     try:

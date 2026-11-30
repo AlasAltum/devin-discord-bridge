@@ -79,6 +79,7 @@ Commands start with `!` and are case-insensitive.
 | `!model <slug>` | Switch model, kept across restarts. Only slugs from `devin models list` are accepted |
 | `!models [filter]` | List models. Paid ones are marked `PAID` |
 | `!enable [repo-url]` | Make the bot listen in this channel. It gets its own repository: a new empty one (`git init`), or a clone when you pass an https URL (a private repo needs `github_tokens`). The bot replies when it is ready |
+| `!git-clone <url>` | Download a repository (https URL) into this channel's folder and work on it. It also enables the channel and starts a fresh Devin session. A private repository needs `github_tokens`. It replaces the empty repository `!enable` made, but refuses when the channel already has files or commits, so work is never overwritten: use a new channel for another project. Not available in direct messages |
 | `!disable` | Stop listening in this channel and forget its Devin session. The repository folder is kept, `!enable` uses it again. Only allow-listed users can use these two commands |
 | `!repo` | Show this channel's repository folder, branch, remote and last commit |
 | `!channels` | List the enabled channels |

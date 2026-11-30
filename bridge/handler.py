@@ -30,6 +30,7 @@ SLUG = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 HELP = """In a server channel, start your message with an @mention of the bot. In a direct message no mention is needed.
 Messages that are not commands are sent to Devin as a task. Each channel has its own Devin session.
 `!enable [repo-url]` listen in this channel with its own repository: a new empty one, or a clone of the https URL (the bot ignores channels until you do this)
+`!git-clone <url>` download a GitHub repository into this channel and work on it (enables the channel)
 `!repo` show this channel's repository
 `!disable` stop listening in this channel
 `!channels` list the enabled channels
@@ -116,6 +117,8 @@ class Handler:
         if guild_id is not None and not self._listening(channel_id, parent_id):
             if command is not None and command[0] == "enable":
                 await self._cmd_enable(command[1], reply, ctx)
+            elif command is not None and command[0] == "git-clone":
+                await self._cmd_git_clone(command[1], reply, ctx)
             else:
                 log.info("message in channel %s, which is not enabled", channel_id)
                 await reply("This channel is not enabled. Send `@bot !enable` here to make the bot listen in it.")
@@ -130,6 +133,8 @@ class Handler:
             await self._cmd_queue(command_rest(text), reply, ctx, author_id, display_name, list(attachments))
         elif name == "shell":
             await self._cmd_shell(command_rest(text), reply, ctx)
+        elif name == "git-clone":
+            await self._cmd_git_clone(args, reply, ctx)
         elif name in ("enable", "disable", "new", "status", "repo"):
             await getattr(self, f"_cmd_{name}")(args, reply, ctx)
         elif name == "mcp":
@@ -389,6 +394,36 @@ class Handler:
         self.state.save()
         how = "an existing repository" if existing else ("a clone" if args else "a new empty repository")
         await reply(f"The bot now listens in this channel, with {how} in `{rel}` and its own Devin session. Mention it with `@bot` to ask for something. Use `!disable` to stop.")
+
+    async def _cmd_git_clone(self, args, reply, ctx):
+        """Download a repository into this channel's folder and work on it. The channel is enabled too.
+        A channel that already holds work keeps it: use a new channel for another project."""
+        if ctx.guild_id is None:
+            await reply("Direct messages use the default repository. Run `!git-clone` in a server channel.")
+            return
+        if len(args) != 1:
+            await reply("Usage: `!git-clone <https-repo-url>` (for example `!git-clone https://github.com/owner/repo.git`)")
+            return
+        key = ctx.channel_id
+        rel = self.state.repos.get(key) or repos.folder_name(ctx.name, key)
+        path = self.settings.channels_dir / rel
+        try:
+            url = repos.validate_url(args[0])
+            if (path / ".git").exists():
+                if not await repos.is_pristine(path):
+                    await reply("This channel already has a repository with work in it (see `!repo`). Use a new channel for another project, or remove this folder with `!shell rm -rf` first.")
+                    return
+                shutil.rmtree(path)  # an empty repository from `!enable`, replaced by the clone
+            await reply("Cloning the repository...")
+            await repos.clone_repo(url, path)
+        except repos.RepoError as e:
+            await reply(f"Could not clone the repository: {e}")
+            return
+        self.state.repos[key] = rel
+        self.state.enabled_channels.add(key)
+        self.state.sessions.pop(key, None)  # a new project starts with a fresh session
+        self.state.save()
+        await self._say(reply, f"Cloned into `{rel}`. The bot listens in this channel and works in that repository with a fresh Devin session.\n" + await repos.describe(path))
 
     async def _cmd_disable(self, args, reply, ctx):
         self.state.enabled_channels.discard(ctx.channel_id)
