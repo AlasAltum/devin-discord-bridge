@@ -29,6 +29,14 @@ discord_bot_tokens = {
 #   example = "REPLACE_ME"
 # }
 
+# Optional: /power on|off|status through a separate Discord control application,
+# API Gateway and Lambda. The public key is not a secret; the control bot token is
+# used only locally by scripts/register-power-command.py and is not stored by Terraform.
+# enable_power_control              = true
+# power_control_discord_public_key  = "REPLACE_ME" # 64 hex characters, General Information -> Public Key
+# power_control_allowed_user_ids    = ["REPLACE_ME"] # numeric Discord user IDs allowed to use /power
+# power_control_allowed_guild_ids   = ["REPLACE_ME"] # optional hard limit; copy the server ID
+
 bots = {
   example = {
     repo_url         = "https://github.com/REPLACE_ME/REPLACE_ME.git"

@@ -107,6 +107,55 @@ variable "log_retention_days" {
   default     = 30
 }
 
+variable "enable_power_control" {
+  description = "Deploy an API Gateway and Lambda endpoint for a separate Discord control application with /power on|off|status."
+  type        = bool
+  default     = false
+}
+
+variable "power_control_discord_public_key" {
+  description = "Hex-encoded Ed25519 public key of the separate Discord control application. Required when enable_power_control is true. This is a public key, not the bot token."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.power_control_discord_public_key == null || can(regex("^[0-9a-fA-F]{64}$", var.power_control_discord_public_key))
+    error_message = "power_control_discord_public_key must be the 64-character hex public key from the Discord application."
+  }
+
+  validation {
+    condition     = !var.enable_power_control || var.power_control_discord_public_key != null
+    error_message = "power_control_discord_public_key is required when enable_power_control is true."
+  }
+}
+
+variable "power_control_allowed_user_ids" {
+  description = "Discord user IDs allowed to use /power. Required when enable_power_control is true. This is independent of bots.<key>.allowed_user_ids."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for id in var.power_control_allowed_user_ids : can(regex("^[0-9]+$", id))])
+    error_message = "power_control_allowed_user_ids must be numeric Discord user IDs."
+  }
+
+  validation {
+    condition     = !var.enable_power_control || length(var.power_control_allowed_user_ids) > 0
+    error_message = "power_control_allowed_user_ids must be non-empty when enable_power_control is true."
+  }
+}
+
+variable "power_control_allowed_guild_ids" {
+  description = "Optional hard limit of Discord guild IDs where /power may be used. Empty allows every guild for an allowed user."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for id in var.power_control_allowed_guild_ids : can(regex("^[0-9]+$", id))])
+    error_message = "power_control_allowed_guild_ids must be numeric Discord guild IDs."
+  }
+}
+
 variable "secret_recovery_window_in_days" {
   description = "Secrets Manager recovery window. 0 deletes immediately so a destroyed bot can be recreated."
   type        = number

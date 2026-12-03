@@ -32,3 +32,13 @@ output "nat_public_ip" {
   description = "Public IPv4 address all bot traffic leaves from (for allow-lists). Null when there is no NAT gateway."
   value       = local.nat_public_ip
 }
+
+output "power_control_interactions_url" {
+  description = "Interactions Endpoint URL of the separate Discord power-control application. Null when enable_power_control is false."
+  value       = length(module.power_control) > 0 ? module.power_control[0].interactions_endpoint_url : null
+}
+
+output "power_control_log_group_name" {
+  description = "Power-control Lambda log group. Null when enable_power_control is false."
+  value       = length(module.power_control) > 0 ? module.power_control[0].log_group_name : null
+}

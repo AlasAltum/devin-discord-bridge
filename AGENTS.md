@@ -6,9 +6,9 @@ Read `README.md` for architecture, security and commands. This file is the exact
 
 ## Prerequisites
 
-- terraform >= 1.10, aws CLI v2, docker with buildx (macOS: `colima start`), Python >= 3.11 (3.13 preferred) for `scripts/verify.sh`.
+- terraform >= 1.10, aws CLI v2, docker with buildx (macOS: `colima start`), Python >= 3.11 (3.13 preferred) and Node.js >= 18 for `scripts/verify.sh`.
 - Session Manager plugin for the aws CLI (only for ECS Exec).
-- Values the USER supplies, never invented by the agent: AWS region (and an AWS profile name only if a named profile is used), a globally unique state bucket name, the repository URL (https) per bot, numeric Discord user IDs, one Discord bot token per bot, the Devin credential, optionally a GitHub token per bot.
+- Values the USER supplies, never invented by the agent: AWS region (and an AWS profile name only if a named profile is used), a globally unique state bucket name, the repository URL (https) per bot, numeric Discord user IDs, one Discord bot token per bot, the Devin credential, optionally a GitHub token per bot. Optional `/power` control also needs a separate Discord control application: its application ID, public key, bot token for one registration call, and optional guild ID.
 - Discord: an application with a bot, the Message Content intent enabled, the bot invited to the server with the scopes `bot` and `applications.commands` (the second one is needed for the `/mcp-add` slash command; see README, "Discord setup").
 - Devin credential: the value of `windsurf_api_key` in `~/.local/share/devin/credentials.toml`. The USER copies it. Agents must not open that file.
 
@@ -16,6 +16,7 @@ Read `README.md` for architecture, security and commands. This file is the exact
 
 - Never print, log, echo or commit a secret. Never paste secrets in Discord.
 - `devin_credential`, `discord_bot_tokens` and `github_tokens` go only into `infra/terraform.tfvars` (git-ignored) or the environment variables `TF_VAR_devin_credential`, `TF_VAR_discord_bot_tokens` (JSON map), `TF_VAR_github_tokens`.
+- The optional control application's Discord bot token is never put into Terraform files or AWS. `scripts/register-power-command.py` prompts for it, or reads `DISCORD_CONTROL_BOT_TOKEN` for the one registration call.
 - `*.tfvars`, `backend.hcl`, `.env*` and `*.tfstate*` are git-ignored. Only `*.example` files are committed.
 - Terraform state holds the secret values. The state bucket is private and encrypted; keep it that way.
 - Do not print `terraform output -json` of anything other than the non-secret outputs named below.
@@ -46,6 +47,8 @@ AWS authentication: Terraform and the aws CLI use the standard AWS credential ch
    ```bash
    cp infra/terraform.tfvars.example infra/terraform.tfvars
    # edit: aws_region, devin_credential, discord_bot_tokens, bots (see variable table); aws_profile only if used
+   # optional /power: enable_power_control, power_control_discord_public_key,
+   # power_control_allowed_user_ids, power_control_allowed_guild_ids
    cp infra/backend.hcl.example infra/backend.hcl
    # edit infra/backend.hcl: bucket=<bucket>, region=<region> (uncomment profile only if used)
    terraform -chdir=infra init -backend-config=backend.hcl
@@ -76,6 +79,11 @@ AWS authentication: Terraform and the aws CLI use the standard AWS credential ch
      --query 'taskArns[0]' --output text)
    aws ecs execute-command --cluster "$CLUSTER" --task "$TASK" --container bridge \
      --interactive --command "/bin/bash"
+   ```
+   Optional `/power` control (details in README, "Power control"): use a separate Discord control application authorized with the `applications.commands` scope. After the apply, copy `power_control_interactions_url` into the application's Interactions Endpoint URL, then register the guild command (the script prompts for the control bot token):
+   ```bash
+   terraform -chdir=infra output -raw power_control_interactions_url
+   python3 scripts/register-power-command.py <application-id> <guild-id>
    ```
 9. Add another bot: add a key to `bots` and the same key to `discord_bot_tokens` (and `github_tokens` if needed) in `infra/terraform.tfvars`, then `terraform -chdir=infra apply`. Each bot needs its own Discord application and token.
 10. Model: `bots.<key>.devin_model` (default `swe-2-1-high`) seeds the model on first start. After `!model <slug>` is used in Discord, the value saved on EFS (`/data/bridge/state.json`) wins over the Terraform value. To go back to the Terraform value, delete that file via ECS Exec and restart the service.
@@ -128,8 +136,12 @@ Infra (`infra/variables.tf`):
 | `assign_public_ip` | `false` | Public IPv4 for the tasks, only for existing subnets that route to an internet gateway and have no NAT gateway |
 | `az_count` | `2` | Availability zones (1-3), ignored when `use_existing_vpc` is `true` |
 | `image_tag` | `latest` | Image tag deployed |
-| `service_desired_count` | `1` | Tasks per bot; `0` for the first apply |
+| `service_desired_count` | `1` | Tasks per bot; `0` for the first apply. `/power` mutates this outside Terraform, so later applies set it again |
 | `log_retention_days` | `30` | CloudWatch Logs retention |
+| `enable_power_control` | `false` | `true`: deploy the API Gateway + Lambda `/power` controller for a separate Discord control application |
+| `power_control_discord_public_key` | `null` | 64-character hex public key of the control application; required with `enable_power_control = true`, not a secret |
+| `power_control_allowed_user_ids` | `[]` | Numeric Discord user IDs allowed to use `/power`; non-empty when enabled, independent of `bots.<key>.allowed_user_ids` |
+| `power_control_allowed_guild_ids` | `[]` | Optional numeric guild ID hard limit for `/power` |
 | `secret_recovery_window_in_days` | `0` | Secrets Manager recovery window |
 | `devin_credential` | none, sensitive | `windsurf_api_key` value, shared by all bots |
 | `discord_bot_tokens` | none, sensitive | Map: bot key to Discord token |
@@ -138,7 +150,7 @@ Infra (`infra/variables.tf`):
 
 `bots.<key>` (key: 1-20 chars of `a-z0-9-`): `repo_url` (https, no `@`), `allowed_user_ids` (list of numeric strings, non-empty), `devin_model` (`swe-2-1-high`), `allowed_guild_ids` (`[]`), `allowed_channel_ids` (`[]`), `cpu` (`1024`), `memory` (`4096`), `task_role_managed_policy_arns` (`[]`, at most 10 IAM managed policy ARNs attached to the task role), `task_role_inline_policy_json` (`null`, JSON policy document added inline to the task role), `enable_shell_command` (`true`, enables the `!shell` Discord command; set `false` to disable it). The two task role settings extend what Devin can do in AWS; the default is nothing extra. See README, "IAM permissions of the agent".
 
-Infra outputs: `ecr_repository_url`, `cluster_name`, `service_names`, `log_group_names`, `task_role_arns`, `private_subnet_ids`, `nat_public_ip`. Bootstrap outputs: `state_bucket_name`, `state_bucket_arn`.
+Infra outputs: `ecr_repository_url`, `cluster_name`, `service_names`, `log_group_names`, `task_role_arns`, `private_subnet_ids`, `nat_public_ip`, `power_control_interactions_url`, `power_control_log_group_name`. Bootstrap outputs: `state_bucket_name`, `state_bucket_arn`.
 
 Container environment (set by Terraform, read by `docker/entrypoint.sh` and `bridge/config.py`):
 

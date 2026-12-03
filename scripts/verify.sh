@@ -18,6 +18,9 @@ command -v "$py" >/dev/null || { echo "ERROR: Python interpreter '$py' not found
 "$py" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' \
   || { echo "ERROR: '$py' is older than Python 3.11. Set PYTHON=<path to python >= 3.11>." >&2; exit 1; }
 command -v terraform >/dev/null || { echo "ERROR: terraform not found." >&2; exit 1; }
+command -v node >/dev/null || { echo "ERROR: node not found. Install Node.js >= 18 for the power-control Lambda tests." >&2; exit 1; }
+node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)' \
+  || { echo "ERROR: Node.js >= 18 is required for the power-control Lambda tests." >&2; exit 1; }
 
 [[ -d .venv ]] || "$py" -m venv .venv
 .venv/bin/pip install -q -r requirements-dev.txt
@@ -26,6 +29,8 @@ echo "== pytest"
 .venv/bin/python -m pytest -q
 echo "== entrypoint tests"
 bash tests/test_entrypoint.sh
+echo "== power-control Lambda tests"
+node --test tests/power-control.test.mjs
 echo "== EFS encryption guard"
 grep -q 'encrypted *= *true' modules/bot/main.tf \
   || { echo "ERROR: modules/bot/main.tf lost 'encrypted = true' on the EFS file system." >&2; exit 1; }
@@ -39,14 +44,30 @@ if grep -rniE 'ipv6|egress_only|::/0' --include='*.tf' bootstrap infra modules; 
   echo "ERROR: Terraform must stay IPv4 only." >&2
   exit 1
 fi
+tfcheck=$(mktemp -d)
+trap 'rm -rf "$tfcheck"; [[ -z "${vdir:-}" ]] || rm -rf "$vdir"' EXIT
+mkdir "$tfcheck/bootstrap" "$tfcheck/infra"
+cp bootstrap/*.tf "$tfcheck/bootstrap/"
+cp infra/*.tf "$tfcheck/infra/"
+cp -R modules "$tfcheck/"
+for lock in bootstrap/.terraform.lock.hcl infra/.terraform.lock.hcl; do
+  [[ ! -f "$lock" ]] || cp "$lock" "$tfcheck/$lock"
+done
+power_key=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 for root in bootstrap infra; do
   echo "== terraform validate ($root)"
-  terraform -chdir="$root" init -backend=false -input=false >/dev/null
-  terraform -chdir="$root" validate
+  terraform -chdir="$tfcheck/$root" init -backend=false -input=false >/dev/null
+  terraform -chdir="$tfcheck/$root" validate
 done
+echo "== terraform validate (infra, power control enabled)"
+env TF_VAR_aws_region=eu-west-1 TF_VAR_devin_credential=x \
+  'TF_VAR_discord_bot_tokens={"a":"t"}' \
+  'TF_VAR_bots={"a":{"repo_url":"https://github.com/o/r.git","allowed_user_ids":["1"]}}' \
+  TF_VAR_enable_power_control=true TF_VAR_power_control_discord_public_key="$power_key" \
+  'TF_VAR_power_control_allowed_user_ids=["1"]' 'TF_VAR_power_control_allowed_guild_ids=["2"]' \
+  terraform -chdir="$tfcheck/infra" validate
 echo "== terraform variable validation (infra/variables.tf, no AWS calls)"
 vdir=$(mktemp -d)
-trap 'rm -rf "$vdir"' EXIT
 cp infra/variables.tf "$vdir/"
 tf_var_check() { # tf_var_check <ok|fail> <bots json> [aws_profile]
   local want="$1" out
@@ -93,21 +114,26 @@ bots = {
 TFVARS
 out=$(echo 'keys(var.bots)' | terraform -chdir="$vdir" console -var-file="$vdir/heredoc.tfvars" 2>&1 || true)
 if [[ "$out" == *"Error:"* ]]; then echo "ERROR: heredoc tfvars example rejected" >&2; echo "$out" >&2; exit 1; fi
-# Existing VPC switch: needs a VPC ID and at least one subnet.
-net_check() { # net_check <ok|fail> VAR=value...
+# Extra variables: existing VPC inputs and power-control inputs.
+extra_var_check() { # extra_var_check <ok|fail> VAR=value...
   local want="$1" out; shift
   out=$(echo 'keys(var.bots)' | env TF_VAR_aws_region=eu-west-1 TF_VAR_devin_credential=x \
     'TF_VAR_discord_bot_tokens={"a":"t"}' "TF_VAR_bots={\"a\":{$base}}" "$@" terraform -chdir="$vdir" console 2>&1 || true)
   if [[ "$want" == ok && "$out" == *"Error:"* ]] || [[ "$want" == fail && "$out" != *"Invalid value for"* ]]; then
-    echo "ERROR: network variable validation: expected $want for: $*" >&2; echo "$out" >&2; exit 1
+    echo "ERROR: extra variable validation: expected $want for: $*" >&2; echo "$out" >&2; exit 1
   fi
 }
-net_check ok TF_VAR_use_existing_vpc=false
-net_check ok TF_VAR_use_existing_vpc=true TF_VAR_existing_vpc_id=vpc-0abc123 'TF_VAR_existing_subnet_ids=["subnet-0abc123"]'
-net_check fail TF_VAR_use_existing_vpc=true
-net_check fail TF_VAR_use_existing_vpc=true TF_VAR_existing_vpc_id=vpc-0abc123
-net_check fail TF_VAR_use_existing_vpc=true TF_VAR_existing_vpc_id=not-a-vpc 'TF_VAR_existing_subnet_ids=["subnet-0abc123"]'
-net_check fail TF_VAR_use_existing_vpc=true TF_VAR_existing_vpc_id=vpc-0abc123 'TF_VAR_existing_subnet_ids=["nope"]'
+extra_var_check ok TF_VAR_use_existing_vpc=false
+extra_var_check ok TF_VAR_use_existing_vpc=true TF_VAR_existing_vpc_id=vpc-0abc123 'TF_VAR_existing_subnet_ids=["subnet-0abc123"]'
+extra_var_check fail TF_VAR_use_existing_vpc=true
+extra_var_check fail TF_VAR_use_existing_vpc=true TF_VAR_existing_vpc_id=vpc-0abc123
+extra_var_check fail TF_VAR_use_existing_vpc=true TF_VAR_existing_vpc_id=not-a-vpc 'TF_VAR_existing_subnet_ids=["subnet-0abc123"]'
+extra_var_check fail TF_VAR_use_existing_vpc=true TF_VAR_existing_vpc_id=vpc-0abc123 'TF_VAR_existing_subnet_ids=["nope"]'
+extra_var_check ok TF_VAR_enable_power_control=true TF_VAR_power_control_discord_public_key="$power_key" 'TF_VAR_power_control_allowed_user_ids=["1"]'
+extra_var_check fail TF_VAR_enable_power_control=true 'TF_VAR_power_control_allowed_user_ids=["1"]'
+extra_var_check fail TF_VAR_enable_power_control=true TF_VAR_power_control_discord_public_key="$power_key"
+extra_var_check fail TF_VAR_enable_power_control=true TF_VAR_power_control_discord_public_key=bad 'TF_VAR_power_control_allowed_user_ids=["1"]'
+extra_var_check fail TF_VAR_power_control_allowed_guild_ids='["not-a-number"]'
 echo "== bash -n"
 bash -n scripts/*.sh docker/entrypoint.sh
 

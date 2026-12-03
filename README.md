@@ -1,6 +1,6 @@
 # Discord to Devin CLI bridge
 
-A template that connects a Discord bot to the Devin CLI. A message from an allow-listed Discord user becomes a Devin task in a clone of your repository, and Devin's answer (plus any files it saves) comes back to the channel. The Python bot and the Devin CLI run in one linux/arm64 Docker image on ECS Fargate, deployed with Terraform. Add a bot by adding an entry to the `bots` map.
+A template that connects a Discord bot to the Devin CLI. A message from an allow-listed Discord user becomes a Devin task in a clone of your repository, and Devin's answer (plus any files it saves) comes back to the channel. The Python bot and the Devin CLI run in one linux/arm64 Docker image on ECS Fargate, deployed with Terraform. Add a bot by adding an entry to the `bots` map. An optional, separate Discord control application can set the Fargate service's `desiredCount` through `/power`.
 
 For the exact ordered bootstrap commands, see `AGENTS.md`.
 
@@ -9,6 +9,7 @@ For the exact ordered bootstrap commands, see `AGENTS.md`.
 | Input | Secret? | Where it comes from | Where it goes | If missing |
 |---|---|---|---|---|
 | Discord bot token | yes | https://discord.com/developers/applications: New Application, Bot, enable the **Message Content** intent, Reset Token. Invite with scopes `bot` and `applications.commands` (the second one is needed for `/mcp-add`) and permissions View Channel, Send Messages, Attach Files, Read Message History (OAuth2 URL generator) | `discord_bot_tokens` map (key = bot key) in `infra/terraform.tfvars`, or `TF_VAR_discord_bot_tokens` (JSON map). Becomes `DISCORD_BOT_TOKEN` in the container | Variable validation rejects the configuration; without the intent the bot exits at startup |
+| Discord control application (optional) | token: yes, local only; public key: no | A separate application for `/power`. Copy the application ID and public key from General Information, and reset the bot token only to register the command. No Message Content intent. Authorize it in the guild with the `applications.commands` scope; the `bot` scope is not needed because interactions go to Lambda | `enable_power_control`, `power_control_discord_public_key`, `power_control_allowed_user_ids`, optional `power_control_allowed_guild_ids`. The token is never stored by Terraform; `scripts/register-power-command.py` prompts for it | `/power` is not deployed |
 | Discord allowed user IDs | no | Discord: Settings, Advanced, Developer Mode on; right-click your name, Copy User ID | `bots.<key>.allowed_user_ids` (list of numeric strings). Optional `allowed_guild_ids` and `allowed_channel_ids` (server and channel IDs, copied the same way). Become `DISCORD_ALLOWED_USER_IDS`, `DISCORD_ALLOWED_GUILD_IDS`, `DISCORD_ALLOWED_CHANNEL_IDS` | Validation fails. An empty allow-list never starts: it fails closed |
 | Devin credential | yes | Run `devin auth login` on your machine, then copy the value of `windsurf_api_key` from `~/.local/share/devin/credentials.toml`. There is no standalone API key. Never paste it into Discord | `devin_credential` in `infra/terraform.tfvars`, or `TF_VAR_devin_credential`. Becomes `DEVIN_CREDENTIAL`, which the entrypoint writes to the credentials file | Validation fails; the container refuses to start without it |
 | AWS credentials of whoever runs Terraform | yes (never in files) | Terraform and the aws CLI use the standard AWS credential chain. Supported: an IAM role on the machine running Terraform (EC2 instance profile, CodeBuild, CI) with no profile and no keys; `aws sso login --profile <name>` plus `aws_profile`; or the `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` environment variables | Required `aws_region`, optional `aws_profile` (default `null`). Access keys are NOT put into Terraform files, NOT stored in the container and NOT needed by the bot at runtime | Terraform fails to authenticate |
@@ -16,7 +17,7 @@ For the exact ordered bootstrap commands, see `AGENTS.md`.
 | State bucket name | no | Choose a globally unique name (3-63 characters: lowercase letters, digits, hyphens) | `state_bucket_name` in `bootstrap/terraform.tfvars`, then `bucket` in `bootstrap/backend.hcl` and `infra/backend.hcl` | Validation fails |
 | Name prefix, bot key, repository, model | no | Your choice. Bot key: 1-20 characters of `a-z0-9-`. Repository (`repo_url`): the default repository for direct messages, an https URL without `@`. Each server channel gets its own repository with `!enable` | `name_prefix` (default `devin-bridge`); `bots.<key>.repo_url`; `bots.<key>.devin_model` (default `swe-2-1-high`). Optional per-bot switch `bots.<key>.enable_shell_command` (default `true`, no secret; becomes `ENABLE_SHELL_COMMAND`) | `repo_url` has no default and fails validation; the container exits if the clone fails |
 | GitHub token (optional) | yes | Only for private repositories or pushing; also used by `gh`. A fine-grained token with Contents read (and write, to push) on that repository | `github_tokens` map (key = bot key) or `TF_VAR_github_tokens`. Becomes `GITHUB_TOKEN` | Public repositories work without it |
-| Local tools | no | Terraform >= 1.10, AWS CLI v2, Docker with buildx able to build `linux/arm64` (on macOS, `colima start`), Python >= 3.11 for `scripts/verify.sh`, Session Manager plugin for ECS Exec | n/a | `scripts/verify.sh` reports what is missing |
+| Local tools | no | Terraform >= 1.10, AWS CLI v2, Docker with buildx able to build `linux/arm64` (on macOS, `colima start`), Python >= 3.11 and Node.js >= 18 for `scripts/verify.sh`, Session Manager plugin for ECS Exec | n/a | `scripts/verify.sh` reports what is missing |
 
 Secrets in Terraform state: the Discord token and the Devin credential end up in the Terraform state. The state bucket is private, encrypted and versioned. Do not commit `terraform.tfvars` (git ignores it).
 
@@ -37,6 +38,9 @@ Discord gateway  <-- outbound websocket --  Fargate task (public subnet, no inbo
                                              '-- ECR: image (pulled at start)
 Task (public IPv4, no inbound rule) ---- IPv4 ----> Internet gateway
 (optional, enable_nat_gateway = true: private subnet ---> NAT gateway ---> Internet gateway)
+
+optional power control:
+Discord /power --> API Gateway (public HTTPS) --> Lambda --> ECS UpdateService(desiredCount=0/1)
 ```
 
 The VPC is IPv4 only, on purpose: GitHub does not accept IPv6 connections, so every outbound connection (GitHub, Discord, package registries) uses IPv4. By default the tasks run in public subnets and get a public IPv4 address, so they reach the internet through the internet gateway and no NAT gateway is needed. The security group has no inbound rule and nothing listens on a port, so the public address cannot be reached: the connection to Discord is opened by the bot, never by Discord. With `enable_nat_gateway = true` the tasks run in private subnets with no public address and a NAT gateway (about 32 USD a month) carries their outbound traffic. The default VPC CIDR is `10.173.0.0/16`, chosen to be unlikely to overlap with other networks; change it with `vpc_cidr`. The bot keeps an outbound websocket connection to the Discord gateway (it is not an inbound webhook and not HTTP polling). Nothing listens on any port: there is no SSH, no load balancer, no public IP and no inbound security group rule, so neither the bridge nor the Devin CLI is reachable from the internet. Operators connect with ECS Exec (see "Connecting with SSM"). To use an existing VPC instead, set `use_existing_vpc = true`, `existing_vpc_id` and `existing_subnet_ids` (see below).
@@ -46,6 +50,7 @@ The VPC is IPv4 only, on purpose: GitHub does not accept IPv6 connections, so ev
 - Devin runs with all tools auto-approved (`--permission-mode bypass`). Every Discord user in the allow-list has code execution inside the container, with access to the repository, the Devin credential and the GitHub token if set. Only allow-list people you trust like that.
 - `!shell` gives allow-listed users a shell in the container with no model in between. Devin already runs with all tools auto-approved, so they already have code execution, but if you do not want that, set `enable_shell_command = false` for the bot.
 - The allow-list fails closed: an empty or missing `DISCORD_ALLOWED_USER_IDS` stops the bot at startup. Messages from other users are ignored.
+- `/power` uses a public API Gateway endpoint because Discord calls it over HTTPS. It is not possible to source-allow-list Discord: Discord does not publish stable egress IP ranges and cannot send an API Gateway API key header. The Lambda instead verifies Discord's Ed25519 `X-Signature-Ed25519` and `X-Signature-Timestamp` headers over the exact raw request body with the control application's public key, rejects stale timestamps, and only then checks the user and guild allow-lists. The public key is not a secret. The control bot token is never given to Lambda or Terraform. API Gateway throttles the route, and the Lambda role can only describe or update the ECS services of this deployment.
 - The task role is minimal by default: ECS Exec channel access and mounting its own EFS file system. Anything you add with `task_role_managed_policy_arns` or `task_role_inline_policy_json` is available to every allow-listed user (see "IAM permissions of the agent"). Security groups have no ingress rules.
 - Do not paste secrets in Discord.
 - The Devin credential is the session token `windsurf_api_key` from `~/.local/share/devin/credentials.toml`. There is no standalone API key, and the `WINDSURF_API_KEY` environment variable is not honoured by `devin -p`. The container writes the credential file from `DEVIN_CREDENTIAL`.
@@ -60,6 +65,37 @@ The VPC is IPv4 only, on purpose: GitHub does not accept IPv6 connections, so ev
 4. Invite the bot with the scopes `bot` and `applications.commands` and the permissions View Channel, Send Messages, Attach Files and Read Message History. Without `applications.commands` the `/mcp-add` slash command does not appear. A bot invited earlier must be invited again with the new scope. Slash commands can take a short while to show up, and restarting the Discord client helps.
 5. Enable Developer Mode in Discord and copy your user ID into `allowed_user_ids`.
 6. In a server the bot ignores every message that does not mention it, and ignores every channel until an allow-listed user runs `@bot !enable` in it (see "How the bot listens"). `allowed_guild_ids` and `allowed_channel_ids` are an optional hard limit on where that can happen. They apply to server messages only. Direct messages from allow-listed users are accepted without a mention or `!enable`.
+
+## Power control
+
+Optional `/power on`, `/power off` and `/power status` control the ECS service's `desiredCount`. This is not EC2 start/stop: the deployment is Fargate. `off` stops the task; EFS and the per-channel state survive. `on` starts exactly one task. Starting more than one task is not supported because two tasks would open two Discord gateway connections for the same bot token.
+
+A separate Discord control application is required. For one Discord application, interactions are delivered either through the Gateway or through an HTTP interactions endpoint, not both. The existing bridge uses the Gateway, so adding an interactions endpoint to it would break `/mcp-add` unless that command were redesigned.
+
+Setup:
+
+1. Create a second application in the Discord developer portal, for example `devin-power-control`. Copy its application ID and public key from General Information. Add a Bot and reset its token only for command registration. Do not enable the Message Content intent; the control application never reads messages.
+2. Authorize the application in your guild with the `applications.commands` scope. The `bot` scope is not needed because application commands can be installed independently and every interaction is sent to Lambda. The application cannot read channel messages.
+3. Set the variables in `infra/terraform.tfvars`:
+   ```hcl
+   enable_power_control             = true
+   power_control_discord_public_key = "<64 hex characters>"
+   power_control_allowed_user_ids   = ["<numeric user id>"]
+   power_control_allowed_guild_ids  = ["<numeric guild id>"] # optional but recommended
+   ```
+   `power_control_allowed_user_ids` is independent of `bots.<key>.allowed_user_ids`: controlling power is a different permission from giving Devin tasks.
+4. Run `terraform -chdir=infra apply`.
+5. Copy the `power_control_interactions_url` output into the control application's **Interactions Endpoint URL** in the Discord developer portal. Discord verifies the endpoint with a signed Ping interaction.
+6. Register the command in the guild. The script prompts for the control bot token without echoing it; alternatively set `DISCORD_CONTROL_BOT_TOKEN` in the environment. The token is used only for this registration call and is not stored in Terraform or AWS:
+   ```bash
+   python3 scripts/register-power-command.py <application-id> <guild-id>
+   ```
+   Omit `<guild-id>` for a global command. Guild registration is immediate and preferred; global commands can take time to propagate. The command is restricted to guild contexts either way.
+7. Use `/power on`, `/power off` or `/power status`. With one bot the target is implicit. With several bots, `status` reports all of them, while `on` and `off` require the `bot` option, for example `/power off bot:main`. Replies are ephemeral. A single-bot result includes **Turn on**, **Turn off** and **Refresh** buttons. Multi-bot status includes a bot selector; selecting a bot replaces the message with that bot's controls. Component interactions use the same signature verification and user/guild authorization and require no additional command registration.
+
+The endpoint stays available when the Fargate task is stopped because API Gateway and Lambda have no idle compute cost. The Lambda verifies the Discord signature before parsing the interaction, then applies the user and guild allow-lists.
+
+Terraform drift: `/power` changes `desiredCount` outside Terraform. A later `terraform apply` applies `service_desired_count` again and can start or stop the service. When applying while the service should remain off, use `terraform apply -var service_desired_count=0` explicitly.
 
 ## How the bot listens
 - **Mention required.** In a server channel the bot only reads messages that start with an @mention of it, for example `@bot !status` or `@bot fix the failing test`. Everything else is ignored, so normal conversation in the channel never reaches Devin. Direct messages need no mention.
@@ -205,11 +241,11 @@ existing_subnet_ids = ["subnet-0123456789abcdef0"] # at most one per availabilit
 
 ## Cost
 
-Per bot: one Fargate task (default 1 vCPU, 4 GiB), one EFS file system, secrets and logs. Each task with a public IPv4 address is billed for that address (about 0.005 USD per hour at the time of writing). Only with `enable_nat_gateway = true`: one NAT gateway with an Elastic IP, billed hourly plus per GB, which is then the largest fixed cost. Use `az_count = 1` to reduce subnets.
+Per bot: one Fargate task (default 1 vCPU, 4 GiB), one EFS file system, secrets and logs. Each task with a public IPv4 address is billed for that address (about 0.005 USD per hour at the time of writing). Only with `enable_nat_gateway = true`: one NAT gateway with an Elastic IP, billed hourly plus per GB, which is then the largest fixed cost. Use `az_count = 1` to reduce subnets. Optional power control adds one HTTP API, one small Lambda function and logs; these are request-billed with no meaningful idle cost.
 
 ## Operations
 
-- Logs: `terraform -chdir=infra output -json log_group_names`, then `aws logs tail <group> --follow`.
+- Logs: `terraform -chdir=infra output -json log_group_names`, then `aws logs tail <group> --follow`. With power control, `terraform -chdir=infra output -raw power_control_log_group_name` gives the Lambda log group.
 - Shell: ECS Exec, container name `bridge`, see "Connecting with SSM".
 - Updating Devin: Devin is installed when the image is built, so a newer Devin needs an uncached build. Run `docker builder prune -af`, then `AWS_REGION=<region> scripts/build-push.sh <ecr_repository_url> <cluster_name>`. The script pushes the image and forces a new deployment of every service.
 - Local checks: `scripts/verify.sh` (add `--docker` to build the image and run `scripts/smoke-test.sh`). No AWS calls.
@@ -230,6 +266,7 @@ An EC2 fallback is not implemented because Fargate is sufficient.
 
 - A real Discord login and the Message Content intent behaviour, including a real attachment download from the Discord CDN.
 - Real registration of the `/mcp-add` slash command and a real modal submission in Discord.
+- A real Discord round trip of the separate control application: endpoint verification, `/power` registration, and ECS `desiredCount` changes.
 - A real MCP server round trip (an MCP server added with `!mcp` or `/mcp-add` and used by Devin).
 - The behaviour of `devin mcp` on the Linux image with the credential file written by the entrypoint.
 - A real `terraform apply` of the `ENABLE_SHELL_COMMAND` environment variable.
