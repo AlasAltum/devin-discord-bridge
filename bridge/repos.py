@@ -6,6 +6,8 @@ import re
 import shutil
 from pathlib import Path
 
+from .config import PlatformId
+
 log = logging.getLogger("bridge.repos")
 
 CLONE_TIMEOUT = 600
@@ -25,7 +27,7 @@ def validate_url(url: str) -> str:
     return url
 
 
-def folder_name(channel_name: str | None, channel_id: int) -> str:
+def folder_name(channel_name: str | None, channel_id: PlatformId) -> str:
     slug = SLUG_UNSAFE.sub("-", (channel_name or "").lower()).strip("-")[:30] or "channel"
     return f"{slug}-{channel_id}"
 

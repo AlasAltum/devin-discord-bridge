@@ -10,8 +10,19 @@ fail() {
   exit 1
 }
 
+platform="${BRIDGE_PLATFORM:-}"
+if [[ -z "$platform" ]]; then
+  if [[ -n "${SLACK_BOT_TOKEN:-}" || -n "${SLACK_APP_TOKEN:-}" ]]; then platform=slack; else platform=discord; fi
+fi
+[[ "$platform" == discord || "$platform" == slack ]] || fail "BRIDGE_PLATFORM must be discord or slack"
+
 missing=()
-for name in DISCORD_BOT_TOKEN DEVIN_CREDENTIAL DISCORD_ALLOWED_USER_IDS REPO_URL DEVIN_MODEL DATA_DIR HOME; do
+if [[ "$platform" == slack ]]; then
+  required=(SLACK_BOT_TOKEN SLACK_APP_TOKEN DEVIN_CREDENTIAL SLACK_ALLOWED_USER_IDS REPO_URL DEVIN_MODEL DATA_DIR HOME)
+else
+  required=(DISCORD_BOT_TOKEN DEVIN_CREDENTIAL DISCORD_ALLOWED_USER_IDS REPO_URL DEVIN_MODEL DATA_DIR HOME)
+fi
+for name in "${required[@]}"; do
   if [[ -z "${!name:-}" ]]; then
     missing+=("$name")
   fi
@@ -21,8 +32,13 @@ if ((${#missing[@]} > 0)); then
   fail "missing required env var(s): ${list%, }"
 fi
 
-[[ "$DISCORD_ALLOWED_USER_IDS" =~ ^[0-9]+(,[0-9]+)*$ ]] \
-  || fail "DISCORD_ALLOWED_USER_IDS must be comma-separated numeric user IDs"
+if [[ "$platform" == slack ]]; then
+  [[ "$SLACK_ALLOWED_USER_IDS" =~ ^[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*$ ]] \
+    || fail "SLACK_ALLOWED_USER_IDS must be comma-separated Slack user IDs"
+else
+  [[ "$DISCORD_ALLOWED_USER_IDS" =~ ^[0-9]+(,[0-9]+)*$ ]] \
+    || fail "DISCORD_ALLOWED_USER_IDS must be comma-separated numeric user IDs"
+fi
 [[ "$REPO_URL" == https://* ]] || fail "REPO_URL must start with https://"
 [[ "$REPO_URL" != *@* ]] || fail "REPO_URL must not contain embedded credentials (user@)"
 cred_re='^[A-Za-z0-9._~+/=$-]+$' # single quotes: $- would expand in the shell
@@ -48,7 +64,7 @@ if [[ "$new_hash" != "$old_hash" || ! -f "$cred_file" ]]; then
   )
 fi
 
-# Global Devin rules (AGENTS.md in the user config directory): how to send files back to Discord.
+# Global Devin rules (AGENTS.md in the user config directory): how to send files back to the user.
 # Written at every start; the user's own rules go in AGENTS.local.md next to it.
 rules_template="${DEVIN_RULES_TEMPLATE:-/usr/local/share/devin-bridge/AGENTS.md}"
 [[ -f "$rules_template" ]] || fail "Devin rules template $rules_template is missing"

@@ -76,7 +76,8 @@ def fake_devin(tmp_path, monkeypatch):
 def settings(tmp_path, fake_devin):
     (tmp_path / "workdir").mkdir()
     return Settings(
-        discord_token="not-a-real-token",
+        platform="discord",
+        messaging_token="not-a-real-token",
         allowed_user_ids=frozenset({1}),
         allowed_guild_ids=frozenset(),
         allowed_channel_ids=frozenset(),

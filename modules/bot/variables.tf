@@ -30,7 +30,7 @@ variable "image" {
 }
 
 variable "desired_count" {
-  description = "Number of tasks. Keep at 1: two tasks would open two Discord gateway connections."
+  description = "Number of tasks. Keep at 1: two tasks would open two messaging platform connections."
   type        = number
 }
 
@@ -44,35 +44,60 @@ variable "memory" {
   type        = number
 }
 
+variable "platform" {
+  description = "Messaging platform adapter: discord or slack."
+  type        = string
+
+  validation {
+    condition     = contains(["discord", "slack"], var.platform)
+    error_message = "platform must be discord or slack."
+  }
+}
+
 variable "repo_url" {
   description = "HTTPS URL of the repository Devin works in (REPO_URL)."
   type        = string
 }
 
 variable "devin_model" {
-  description = "Initial Devin model slug (DEVIN_MODEL). Changed later with !model in Discord."
+  description = "Initial Devin model slug (DEVIN_MODEL). Changed later with the !model command."
   type        = string
 }
 
 variable "allowed_user_ids" {
-  description = "Discord user IDs allowed to use the bot."
+  description = "Discord or Slack user IDs allowed to use the bot."
   type        = list(string)
 }
 
 variable "allowed_guild_ids" {
-  description = "Discord server IDs the bot answers in. Empty means no restriction."
+  description = "Discord server IDs or Slack team IDs the bot answers in. Empty means no restriction."
   type        = list(string)
 }
 
 variable "allowed_channel_ids" {
-  description = "Discord channel IDs the bot answers in. Empty means no restriction."
+  description = "Discord or Slack channel IDs the bot answers in. Empty means no restriction."
   type        = list(string)
 }
 
 variable "discord_bot_token" {
-  description = "Discord bot token."
+  description = "Discord bot token. Empty when platform is slack."
   type        = string
   sensitive   = true
+  default     = ""
+}
+
+variable "slack_bot_token" {
+  description = "Slack bot token (xoxb). Empty when platform is discord."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "slack_app_token" {
+  description = "Slack app-level Socket Mode token (xapp). Empty when platform is discord."
+  type        = string
+  sensitive   = true
+  default     = ""
 }
 
 variable "github_token" {
@@ -104,7 +129,7 @@ variable "task_role_managed_policy_arns" {
 }
 
 variable "enable_shell_command" {
-  description = "Enable the !shell Discord command (becomes ENABLE_SHELL_COMMAND)."
+  description = "Enable the !shell command (becomes ENABLE_SHELL_COMMAND)."
   type        = bool
 }
 

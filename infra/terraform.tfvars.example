@@ -1,6 +1,6 @@
 # Copy to terraform.tfvars (ignored by git) and replace every REPLACE_ME.
 # Secrets can instead be passed as TF_VAR_devin_credential / TF_VAR_discord_bot_tokens
-# (JSON map) / TF_VAR_github_tokens environment variables.
+# / TF_VAR_slack_bot_tokens / TF_VAR_slack_app_tokens (JSON maps) / TF_VAR_github_tokens.
 
 aws_region  = "REPLACE_ME" # for example eu-west-1
 # Optional AWS CLI named profile. Leave it out when Terraform runs with an instance/CI
@@ -19,10 +19,19 @@ devin_credential = "REPLACE_ME"
 # existing_subnet_ids = ["subnet-REPLACE_ME"] # at most one per availability zone
 # Needed only when those subnets route to an internet gateway and have no NAT gateway:
 # assign_public_ip    = true
-# One entry per key in `bots` below.
+# One entry per Discord key in `bots` below.
 discord_bot_tokens = {
   example = "REPLACE_ME"
 }
+
+# Slack entries need both tokens: the bot token (xoxb, Web API) and app-level token
+# (xapp with connections:write, Socket Mode).
+# slack_bot_tokens = {
+#   example-slack = "REPLACE_ME"
+# }
+# slack_app_tokens = {
+#   example-slack = "REPLACE_ME"
+# }
 
 # Optional: only for private repositories or pushing. Keys match `bots`.
 # github_tokens = {
@@ -41,6 +50,7 @@ bots = {
   example = {
     repo_url         = "https://github.com/REPLACE_ME/REPLACE_ME.git"
     allowed_user_ids = ["REPLACE_ME"] # numeric Discord user IDs
+    # platform            = "discord" # or "slack"; Slack IDs look like U0123456789
     # devin_model         = "swe-2-1-high"
     # allowed_guild_ids   = []
     # allowed_channel_ids = []

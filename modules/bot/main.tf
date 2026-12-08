@@ -8,13 +8,45 @@ locals {
 # ---------------------------------------------------------------- secrets
 
 resource "aws_secretsmanager_secret" "discord" {
+  count = var.platform == "discord" ? 1 : 0
+
   name                    = "${var.name}/discord-bot-token"
   recovery_window_in_days = var.secret_recovery_window_in_days
 }
 
 resource "aws_secretsmanager_secret_version" "discord" {
-  secret_id     = aws_secretsmanager_secret.discord.id
+  count = var.platform == "discord" ? 1 : 0
+
+  secret_id     = aws_secretsmanager_secret.discord[0].id
   secret_string = var.discord_bot_token
+}
+
+resource "aws_secretsmanager_secret" "slack_bot" {
+  count = var.platform == "slack" ? 1 : 0
+
+  name                    = "${var.name}/slack-bot-token"
+  recovery_window_in_days = var.secret_recovery_window_in_days
+}
+
+resource "aws_secretsmanager_secret_version" "slack_bot" {
+  count = var.platform == "slack" ? 1 : 0
+
+  secret_id     = aws_secretsmanager_secret.slack_bot[0].id
+  secret_string = var.slack_bot_token
+}
+
+resource "aws_secretsmanager_secret" "slack_app" {
+  count = var.platform == "slack" ? 1 : 0
+
+  name                    = "${var.name}/slack-app-token"
+  recovery_window_in_days = var.secret_recovery_window_in_days
+}
+
+resource "aws_secretsmanager_secret_version" "slack_app" {
+  count = var.platform == "slack" ? 1 : 0
+
+  secret_id     = aws_secretsmanager_secret.slack_app[0].id
+  secret_string = var.slack_app_token
 }
 
 resource "aws_secretsmanager_secret" "devin" {
@@ -43,15 +75,18 @@ resource "aws_secretsmanager_secret_version" "github" {
 
 locals {
   secret_arns = concat(
-    [aws_secretsmanager_secret.discord.arn, aws_secretsmanager_secret.devin.arn],
+    aws_secretsmanager_secret.discord[*].arn,
+    aws_secretsmanager_secret.slack_bot[*].arn,
+    aws_secretsmanager_secret.slack_app[*].arn,
+    [aws_secretsmanager_secret.devin.arn],
     aws_secretsmanager_secret.github[*].arn,
   )
 
   container_secrets = concat(
-    [
-      { name = "DISCORD_BOT_TOKEN", valueFrom = aws_secretsmanager_secret.discord.arn },
-      { name = "DEVIN_CREDENTIAL", valueFrom = aws_secretsmanager_secret.devin.arn },
-    ],
+    [for s in aws_secretsmanager_secret.discord : { name = "DISCORD_BOT_TOKEN", valueFrom = s.arn }],
+    [for s in aws_secretsmanager_secret.slack_bot : { name = "SLACK_BOT_TOKEN", valueFrom = s.arn }],
+    [for s in aws_secretsmanager_secret.slack_app : { name = "SLACK_APP_TOKEN", valueFrom = s.arn }],
+    [{ name = "DEVIN_CREDENTIAL", valueFrom = aws_secretsmanager_secret.devin.arn }],
     [for s in aws_secretsmanager_secret.github : { name = "GITHUB_TOKEN", valueFrom = s.arn }],
   )
 }
@@ -256,14 +291,23 @@ resource "aws_ecs_task_definition" "this" {
       essential              = true
       readonlyRootFilesystem = false
 
-      environment = [
-        { name = "DEVIN_MODEL", value = var.devin_model },
-        { name = "REPO_URL", value = var.repo_url },
-        { name = "DISCORD_ALLOWED_USER_IDS", value = join(",", var.allowed_user_ids) },
-        { name = "DISCORD_ALLOWED_GUILD_IDS", value = join(",", var.allowed_guild_ids) },
-        { name = "DISCORD_ALLOWED_CHANNEL_IDS", value = join(",", var.allowed_channel_ids) },
-        { name = "ENABLE_SHELL_COMMAND", value = tostring(var.enable_shell_command) },
-      ]
+      environment = concat(
+        [
+          { name = "BRIDGE_PLATFORM", value = var.platform },
+          { name = "DEVIN_MODEL", value = var.devin_model },
+          { name = "REPO_URL", value = var.repo_url },
+          { name = "ENABLE_SHELL_COMMAND", value = tostring(var.enable_shell_command) },
+        ],
+        var.platform == "discord" ? [
+          { name = "DISCORD_ALLOWED_USER_IDS", value = join(",", var.allowed_user_ids) },
+          { name = "DISCORD_ALLOWED_GUILD_IDS", value = join(",", var.allowed_guild_ids) },
+          { name = "DISCORD_ALLOWED_CHANNEL_IDS", value = join(",", var.allowed_channel_ids) },
+          ] : [
+          { name = "SLACK_ALLOWED_USER_IDS", value = join(",", var.allowed_user_ids) },
+          { name = "SLACK_ALLOWED_TEAM_IDS", value = join(",", var.allowed_guild_ids) },
+          { name = "SLACK_ALLOWED_CHANNEL_IDS", value = join(",", var.allowed_channel_ids) },
+        ],
+      )
 
       secrets = local.container_secrets
 

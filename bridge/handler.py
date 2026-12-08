@@ -1,4 +1,4 @@
-"""Discord-free message handling: access checks, `!` commands, Devin prompts."""
+"""Platform-independent message handling: access checks, `!` commands, Devin prompts."""
 
 import asyncio
 import logging
@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import repos
-from .config import Settings, State
+from .config import PlatformId, Settings, State
 from .devin import Runner, RunnerError
 from .images import prompt_with_images, save_images
 from .mcp import McpInputError, parse_form, parse_text
@@ -21,14 +21,14 @@ from .text import command_rest, parse_command, scrub
 
 log = logging.getLogger("bridge.handler")
 
-INLINE_LIMIT = 2000  # Discord's limit for the text of one message
+INLINE_LIMIT = 2000  # conservative inline limit shared by the Discord and Slack adapters
 MAX_MESSAGES = 5  # text pieces sent as separate messages before the rest goes into answer.md
-MAX_ATTACHMENTS = 10  # Discord's limit per message
+MAX_ATTACHMENTS = 10  # files attached to one answer message
 MAX_QUEUE = 20
 SLUG = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
-HELP = """In a server channel, start your message with an @mention of the bot. In a direct message no mention is needed.
-Messages that are not commands are sent to Devin as a task. Each channel has its own Devin session.
+HELP = """In a channel, start your message with an @mention of the bot. In a direct message no mention is needed. In Slack, replies in a thread where the bot participates continue without a mention.
+Messages that are not commands are sent to Devin as a task. Each conversation has its own Devin session.
 `!enable [repo-url]` listen in this channel with its own repository: a new empty one, or a clone of the https URL (the bot ignores channels until you do this)
 `!git-clone <url>` download a GitHub repository into this channel and work on it (enables the channel)
 `!repo` show this channel's repository
@@ -38,19 +38,19 @@ Messages that are not commands are sent to Devin as a task. Each channel has its
 `!model` show the current model
 `!model <slug>` switch model (kept across restarts)
 `!models [filter]` list models, PAID ones are marked
-`!new` start a fresh Devin session in this channel
-`!status` show whether Devin is busy, the model and this channel's session
+`!new` start a fresh Devin session in this conversation
+`!status` show whether Devin is busy, the model and this conversation's session
 `!doctor` run `devin doctor`
 `!version` run `devin version`
 `!cancel` stop the running task
 `!queue <prompt>` run the prompt after the current task (also `!queue` to list and `!queue clear`)
 `!mcp list|get|add-http|add-stdio|remove|enable|disable` manage MCP servers (no secrets here)
 `/mcp-add` slash command: opens a private form to add an MCP server that needs secrets"""
-SECRET_ENV_NAMES = ("DISCORD_BOT_TOKEN", "DEVIN_CREDENTIAL", "GITHUB_TOKEN", "GH_TOKEN")
+SECRET_ENV_NAMES = ("DISCORD_BOT_TOKEN", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "DEVIN_CREDENTIAL", "GITHUB_TOKEN", "GH_TOKEN")
 ENV_DUMP = re.compile(r"(^|[\s;&|(])(env|printenv)(\s|$|[;&|)])|/proc/\S*/environ")
 SHELL_ENV_WARNING = (
     "Warning: dumping environment variables with !shell is not recommended. "
-    "Known secrets (Discord token, Devin credential, GitHub token) are masked as ***, "
+    "Known secrets (platform tokens, Devin credential, GitHub token) are masked as ***, "
     "but other variables are shown as they are. Use !shell only in private channels."
 )
 HELP_SHELL = "\n`!shell <command>` run a shell command in the workdir (independent of Devin)"
@@ -59,19 +59,19 @@ HELP_SHELL = "\n`!shell <command>` run a shell command in the workdir (independe
 @dataclass
 class Ctx:
     """Where a message came from."""
-    channel_id: int
-    parent_id: int | None = None
-    guild_id: int | None = None
+    channel_id: PlatformId
+    parent_id: PlatformId | None = None
+    guild_id: PlatformId | None = None
     name: str | None = None
 
 
 @dataclass
 class Queued:
-    author_id: int
+    author_id: PlatformId
     name: str
     prompt: str
     reply: object
-    channel_id: int
+    channel_id: PlatformId
     workdir: Path
     preview: str = ""
     inbox: Path | None = None
@@ -102,7 +102,7 @@ class Handler:
         self.shell = ShellRunner(settings)
         self._queue: deque[Queued] = deque()
         self._worker: asyncio.Task | None = None
-        self.presence = None  # optional async callable(busy: bool, queued: int), set by the Discord glue
+        self.presence = None  # optional async callable(busy: bool, queued: int), set by a platform adapter
         runner.on_busy_change = self._refresh_presence
 
     def is_allowed(self, author_id, guild_id, channel_id) -> bool:
@@ -118,12 +118,14 @@ class Handler:
                 log.info("ignored message: channel %s is not in the allow-list", channel_id)
                 return False
         return True
-    async def handle(self, author_id, guild_id, channel_id, author_is_bot, display_name, text, reply, attachments=(), mentioned=False, parent_id=None, channel_name=None):
-        """One Discord message. `text` has the bot mention removed. Server channels need `mentioned`;
-        direct messages (no guild) do not. `parent_id` is the channel of a thread."""
+    async def handle(self, author_id, guild_id, channel_id, author_is_bot, display_name, text, reply, attachments=(), mentioned=False, parent_id=None, channel_name=None, access_channel_id=None):
+        """One platform message. `text` has the bot mention removed. Server channels need `mentioned`;
+        direct messages (no guild/team) do not. `parent_id` is the enabled channel of a thread;
+        `access_channel_id` is the real channel for allow-list checks when `channel_id` is a
+        synthetic thread conversation key."""
         if author_is_bot and author_id not in self.settings.allowed_bot_ids:
             return
-        if not self.is_allowed(author_id, guild_id, channel_id):
+        if not self.is_allowed(author_id, guild_id, access_channel_id if access_channel_id is not None else channel_id):
             return
         if guild_id is not None and not mentioned:
             return
@@ -192,7 +194,7 @@ class Handler:
         enabled = self.state.enabled_channels
         return channel_id in enabled or (parent_id is not None and parent_id in enabled)
 
-    def _owner(self, ctx: Ctx) -> int:
+    def _owner(self, ctx: Ctx) -> PlatformId:
         """The enabled channel whose repository this message uses (a thread uses its parent's)."""
         enabled = self.state.enabled_channels
         if ctx.channel_id in enabled or ctx.parent_id is None or ctx.parent_id not in enabled:
@@ -520,7 +522,7 @@ class Handler:
     def _secret_values(self) -> list[str]:
         """Secrets of this container, masked in `!shell` output."""
         values = [os.environ.get(n, "") for n in SECRET_ENV_NAMES]
-        return [*values, self.settings.discord_token]
+        return [*values, self.settings.messaging_token, self.settings.slack_app_token or ""]
     async def _cmd_mcp(self, rest, reply):
         try:
             argv = parse_text(rest)

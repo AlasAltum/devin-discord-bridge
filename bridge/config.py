@@ -9,6 +9,8 @@ from pathlib import Path
 
 log = logging.getLogger("bridge.config")
 
+PlatformId = str | int  # Discord ids are numeric; Slack ids are opaque strings.
+
 
 class ConfigError(Exception):
     pass
@@ -31,13 +33,28 @@ def _ids(raw: str) -> set[int] | None:
     return {int(i) for i in items}
 
 
+def _slack_ids(raw: str) -> set[str] | None:
+    """Parse Slack ids (users, channels, teams or bot users), without assuming their shape."""
+    items = [i.strip() for i in raw.split(",") if i.strip()]
+    if not all(i.isascii() and i.replace("_", "").replace("-", "").isalnum() for i in items):
+        return None
+    return set(items)
+
+
+def _state_key(value) -> PlatformId:
+    """State files store object keys as strings; keep Discord ids numeric and Slack ids opaque."""
+    text = str(value)
+    return int(text) if text.isascii() and text.isdigit() else text
+
+
 @dataclass(frozen=True)
 class Settings:
-    discord_token: str = field(repr=False)
-    allowed_user_ids: frozenset[int]
-    allowed_guild_ids: frozenset[int]
-    allowed_channel_ids: frozenset[int]
-    allowed_bot_ids: frozenset[int]
+    platform: str
+    messaging_token: str = field(repr=False)
+    allowed_user_ids: frozenset[PlatformId]
+    allowed_guild_ids: frozenset[PlatformId]
+    allowed_channel_ids: frozenset[PlatformId]
+    allowed_bot_ids: frozenset[PlatformId]
     default_model: str
     workdir: Path
     data_dir: Path
@@ -46,6 +63,8 @@ class Settings:
     enable_shell_command: bool = True
     shell_timeout: int = 120
     shell_max_output: int = 20000
+    slack_app_token: str | None = field(default=None, repr=False)
+    slack_api_base_url: str = "https://slack.com/api/"
 
     @property
     def state_file(self) -> Path:
@@ -71,25 +90,54 @@ class Settings:
         def get(name: str) -> str:
             return (env.get(name) or "").strip()
 
-        for name in ("DISCORD_BOT_TOKEN", "DEVIN_MODEL", "DEVIN_WORKDIR", "DATA_DIR"):
+        platform = get("BRIDGE_PLATFORM").lower()
+        if not platform:
+            platform = "slack" if get("SLACK_BOT_TOKEN") or get("SLACK_APP_TOKEN") else "discord"
+        if platform not in ("discord", "slack"):
+            problems.append("BRIDGE_PLATFORM must be discord or slack")
+            platform = "discord"
+
+        for name in ("DEVIN_MODEL", "DEVIN_WORKDIR", "DATA_DIR"):
             if not get(name):
                 problems.append(f"{name} is missing")
 
-        users = _ids(get("DISCORD_ALLOWED_USER_IDS"))
-        if not get("DISCORD_ALLOWED_USER_IDS"):
-            problems.append("DISCORD_ALLOWED_USER_IDS is missing")
-        elif users is None:
-            problems.append("DISCORD_ALLOWED_USER_IDS must be comma-separated digits")
-        elif not users:
-            problems.append("DISCORD_ALLOWED_USER_IDS must list at least one user ID")
+        if platform == "slack":
+            token_name, user_name = "SLACK_BOT_TOKEN", "SLACK_ALLOWED_USER_IDS"
+            optional_names = ("SLACK_ALLOWED_TEAM_IDS", "SLACK_ALLOWED_CHANNEL_IDS", "SLACK_ALLOWED_BOT_IDS")
+            parse_ids = _slack_ids
+            id_kind = "comma-separated Slack IDs"
+            for name in (token_name, "SLACK_APP_TOKEN"):
+                if not get(name):
+                    problems.append(f"{name} is missing")
+        else:
+            token_name, user_name = "DISCORD_BOT_TOKEN", "DISCORD_ALLOWED_USER_IDS"
+            optional_names = ("DISCORD_ALLOWED_GUILD_IDS", "DISCORD_ALLOWED_CHANNEL_IDS", "DISCORD_ALLOWED_BOT_IDS")
+            parse_ids = _ids
+            id_kind = "comma-separated digits"
+            if not get(token_name):
+                problems.append(f"{token_name} is missing")
 
-        optional: dict[str, set[int]] = {}
-        for name in ("DISCORD_ALLOWED_GUILD_IDS", "DISCORD_ALLOWED_CHANNEL_IDS", "DISCORD_ALLOWED_BOT_IDS"):
-            parsed = _ids(get(name))
+        users = parse_ids(get(user_name))
+        if not get(user_name):
+            problems.append(f"{user_name} is missing")
+        elif users is None:
+            problems.append(f"{user_name} must be {id_kind}")
+        elif not users:
+            problems.append(f"{user_name} must list at least one user ID")
+
+        optional: dict[str, set] = {}
+        for name in optional_names:
+            parsed = parse_ids(get(name))
             if parsed is None:
-                problems.append(f"{name} must be comma-separated digits")
+                problems.append(f"{name} must be {id_kind}")
             else:
                 optional[name] = parsed
+
+        slack_api_base_url = get("SLACK_API_BASE_URL") or "https://slack.com/api/"
+        if not slack_api_base_url.startswith(("http://", "https://")):
+            problems.append("SLACK_API_BASE_URL must be an http(s) URL")
+        elif not slack_api_base_url.endswith("/"):
+            slack_api_base_url += "/"
 
         shell_flag = get("ENABLE_SHELL_COMMAND").lower()
         if shell_flag not in ("", "true", "false"):
@@ -104,11 +152,12 @@ class Settings:
             raise ConfigError("invalid configuration: " + "; ".join(problems))
 
         return cls(
-            discord_token=get("DISCORD_BOT_TOKEN"),
+            platform=platform,
+            messaging_token=get(token_name),
             allowed_user_ids=frozenset(users),
-            allowed_guild_ids=frozenset(optional["DISCORD_ALLOWED_GUILD_IDS"]),
-            allowed_channel_ids=frozenset(optional["DISCORD_ALLOWED_CHANNEL_IDS"]),
-            allowed_bot_ids=frozenset(optional["DISCORD_ALLOWED_BOT_IDS"]),
+            allowed_guild_ids=frozenset(optional[optional_names[0]]),
+            allowed_channel_ids=frozenset(optional[optional_names[1]]),
+            allowed_bot_ids=frozenset(optional[optional_names[2]]),
             default_model=get("DEVIN_MODEL"),
             workdir=Path(get("DEVIN_WORKDIR")),
             data_dir=Path(get("DATA_DIR")),
@@ -117,6 +166,8 @@ class Settings:
             enable_shell_command=shell_flag != "false",
             shell_timeout=shell_timeout,
             shell_max_output=shell_max_output,
+            slack_app_token=get("SLACK_APP_TOKEN") or None,
+            slack_api_base_url=slack_api_base_url,
         )
 
 
@@ -124,9 +175,9 @@ class Settings:
 class State:
     """Saved on disk: the model, the channels the bot listens to, and one Devin session per channel."""
     model: str
-    enabled_channels: set[int] = field(default_factory=set)
-    repos: dict[int, str] = field(default_factory=dict)  # channel id -> repository folder, relative to the channels folder
-    sessions: dict[int, str] = field(default_factory=dict)  # channel id -> Devin session id
+    enabled_channels: set[PlatformId] = field(default_factory=set)
+    repos: dict[PlatformId, str] = field(default_factory=dict)  # channel id -> repository folder, relative to the channels folder
+    sessions: dict[PlatformId, str] = field(default_factory=dict)  # conversation id -> Devin session id
     path: Path | None = field(default=None, repr=False, compare=False)
 
     @classmethod
@@ -138,9 +189,9 @@ class State:
             if not isinstance(model, str) or not model:
                 raise ValueError("model")
             state.model = model
-            state.enabled_channels = {int(c) for c in data.get("enabled_channels", [])}
-            state.sessions = {int(k): v for k, v in data.get("sessions", {}).items() if isinstance(v, str) and v}
-            state.repos = {int(k): v for k, v in data.get("repos", {}).items() if isinstance(v, str) and v}
+            state.enabled_channels = {_state_key(c) for c in data.get("enabled_channels", [])}
+            state.sessions = {_state_key(k): v for k, v in data.get("sessions", {}).items() if isinstance(v, str) and v}
+            state.repos = {_state_key(k): v for k, v in data.get("repos", {}).items() if isinstance(v, str) and v}
         except FileNotFoundError:
             pass
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -157,7 +208,7 @@ class State:
                 json.dump(
                     {
                         "model": self.model,
-                        "enabled_channels": sorted(self.enabled_channels),
+                        "enabled_channels": sorted(self.enabled_channels, key=str),
                         "sessions": {str(k): v for k, v in self.sessions.items()},
                         "repos": {str(k): v for k, v in self.repos.items()},
                     },
