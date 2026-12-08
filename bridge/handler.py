@@ -22,7 +22,7 @@ from .text import command_rest, parse_command, scrub
 log = logging.getLogger("bridge.handler")
 
 INLINE_LIMIT = 2000  # Discord's limit for the text of one message
-PREVIEW_CHARS = 1700
+MAX_MESSAGES = 5  # text pieces sent as separate messages before the rest goes into answer.md
 MAX_ATTACHMENTS = 10  # Discord's limit per message
 MAX_QUEUE = 20
 SLUG = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
@@ -75,6 +75,23 @@ class Queued:
     workdir: Path
     preview: str = ""
     inbox: Path | None = None
+
+
+def _split(text: str, limit: int, max_pieces: int) -> tuple[list[str], str]:
+    """Up to max_pieces pieces of at most `limit` characters, split at newlines when possible.
+    The second return value is what did not fit (empty when everything did)."""
+    pieces = []
+    while len(text) > limit and len(pieces) < max_pieces:
+        cut = text.rfind("\n", limit // 2, limit)
+        if cut == -1:
+            piece, text = text[:limit], text[limit:]
+        else:
+            piece, text = text[:cut], text[cut + 1:]
+        pieces.append(piece)
+    if len(text) <= limit and (text or not pieces):
+        pieces.append(text)
+        text = ""
+    return pieces, text
 
 
 class Handler:
@@ -145,25 +162,28 @@ class Handler:
         await self._send(reply, text)
 
     async def _send(self, reply, text: str, files=()):
-        """Send text and files. Text over Discord's 2000 characters goes out as one message with
-        a preview and the full text attached as answer.md, never as several messages."""
+        """Send text and files. Text goes out as messages of at most 2000 characters, split at
+        newlines when possible. After MAX_MESSAGES pieces the rest is attached as answer.md."""
         files = list(files)
         folder = None
-        if len(text) > INLINE_LIMIT:
+        pieces, rest = _split(text, INLINE_LIMIT, MAX_MESSAGES)
+        full = None
+        if rest:
             folder = self.settings.data_dir / "replies" / uuid.uuid4().hex
             folder.mkdir(parents=True, exist_ok=True)
             full = folder / "answer.md"
-            full.write_text(text)
-            cut = text.rfind("\n", 0, PREVIEW_CHARS)
-            preview = text[: cut if cut > PREVIEW_CHARS // 2 else PREVIEW_CHARS].rstrip()
-            text = preview + "\n\n[... the full answer is attached as answer.md]"
-            files.insert(0, full)
+            full.write_text(rest)
         try:
-            await reply(text, files[:MAX_ATTACHMENTS] or None)
+            first, *more = pieces
+            await reply(first, files[:MAX_ATTACHMENTS] or None)
             files = files[MAX_ATTACHMENTS:]
             while files:
                 await reply("(more files)", files[:MAX_ATTACHMENTS])
                 files = files[MAX_ATTACHMENTS:]
+            for piece in more:
+                await reply(piece)
+            if full is not None:
+                await reply("[... the answer continues in the attached answer.md]", [full])
         finally:
             if folder is not None:
                 shutil.rmtree(folder, ignore_errors=True)
