@@ -97,7 +97,7 @@ def strip_mention(content: str, bot_id: int, role_ids=()) -> str:
 
 async def handle_message(bot_id: int, handler: Handler, message) -> None:
     """One Discord message: server channels need a mention of the bot, direct messages do not."""
-    if message.author.bot:
+    if message.author.bot and message.author.id not in handler.settings.allowed_bot_ids:
         return
     in_guild = message.guild is not None
     mentioned = bot_mentioned(message, bot_id)
@@ -153,6 +153,7 @@ def main() -> None:
 
     @client.event
     async def on_ready() -> None:
+        log.info("connected to Discord as user %s", client.user.id if client.user else "?")
         await handler._refresh_presence()  # a restart while idle clears any old status
 
     @client.event

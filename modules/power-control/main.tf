@@ -42,6 +42,12 @@ data "aws_iam_policy_document" "lambda" {
     actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
     resources = ["${aws_cloudwatch_log_group.lambda.arn}:*"]
   }
+
+  statement {
+    sid       = "InvokePowerTask"
+    actions   = ["lambda:InvokeFunction"]
+    resources = [aws_lambda_function.this.arn]
+  }
 }
 
 resource "aws_iam_role_policy" "lambda" {
@@ -51,16 +57,15 @@ resource "aws_iam_role_policy" "lambda" {
 }
 
 resource "aws_lambda_function" "this" {
-  function_name                  = var.name
-  role                           = aws_iam_role.lambda.arn
-  runtime                        = "nodejs26.x"
-  handler                        = "index.handler"
-  architectures                  = ["arm64"]
-  filename                       = data.archive_file.lambda.output_path
-  source_code_hash               = data.archive_file.lambda.output_base64sha256
-  timeout                        = 10
-  memory_size                    = 128
-  reserved_concurrent_executions = 2
+  function_name    = var.name
+  role             = aws_iam_role.lambda.arn
+  runtime          = "nodejs26.x"
+  handler          = "index.handler"
+  architectures    = ["arm64"]
+  filename         = data.archive_file.lambda.output_path
+  source_code_hash = data.archive_file.lambda.output_base64sha256
+  timeout          = 15
+  memory_size      = 128
 
   environment {
     variables = {

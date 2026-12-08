@@ -140,3 +140,10 @@ def test_direct_message_needs_no_mention_and_bots_are_ignored(make_handler):
     h = make_handler()
     assert deliver(h, FakeMessage("hello", guild=None, channel=55)) == ["fake devin output"]
     assert deliver(h, FakeMessage(f"<@{BOT_ID}> hi", mentions=[BOT_ID], bot=True)) == []
+
+
+def test_allow_listed_driver_bot_passes_the_gateway_check(settings, make_handler):
+    from dataclasses import replace
+    h = make_handler(replace(settings, allowed_user_ids=frozenset({1, 9}), allowed_bot_ids=frozenset({9})))
+    assert deliver(h, FakeMessage("hello", user=9, guild=None, channel=55, bot=True)) == ["fake devin output"]
+    assert deliver(h, FakeMessage("hello", user=8, guild=None, channel=55, bot=True)) == []

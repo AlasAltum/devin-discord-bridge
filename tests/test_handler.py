@@ -48,6 +48,16 @@ def test_bot_author_ignored(make_handler, argv_log):
     assert argv_log() is None
 
 
+def test_allow_listed_bot_gets_through(settings, make_handler):
+    h = make_handler(replace(settings, allowed_user_ids=frozenset({9}), allowed_bot_ids=frozenset({9})))
+    assert send(h, "hello", user=9, bot=True).texts == ["fake devin output"]
+
+
+def test_other_bot_still_ignored_when_one_is_allow_listed(settings, make_handler):
+    h = make_handler(replace(settings, allowed_user_ids=frozenset({1, 8, 9}), allowed_bot_ids=frozenset({9})))
+    assert send(h, "hello", user=8, bot=True).items == []
+
+
 def test_blank_text_ignored(make_handler):
     assert send(make_handler(), "   \n").items == []
 

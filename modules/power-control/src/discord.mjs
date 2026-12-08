@@ -67,6 +67,35 @@ export function interactionUpdate(content, components = undefined) {
   return jsonResponse(200, { type: 7, data });
 }
 
+export function interactionDeferred(ephemeral = true) {
+  const payload = { type: 5 };
+  if (ephemeral) payload.data = { flags: 64 };
+  return jsonResponse(200, payload);
+}
+
+export function interactionDeferredUpdate() {
+  return jsonResponse(200, { type: 6 });
+}
+
+export async function editOriginalInteractionResponse(applicationId, interactionToken, content, components = undefined) {
+  if (!applicationId || !interactionToken) {
+    throw new Error('interaction application_id and token are required');
+  }
+  const body = { content };
+  if (components !== undefined) body.components = components;
+  const response = await fetch(`https://discord.com/api/v10/webhooks/${applicationId}/${interactionToken}/messages/@original`, {
+    method: 'PATCH',
+    headers: {
+      'content-type': 'application/json',
+      'user-agent': 'devin-bridge-power-control',
+    },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    throw new Error(`editing the original interaction response failed with HTTP ${response.status}`);
+  }
+}
+
 export function interactionUserId(interaction) {
   return interaction?.member?.user?.id ?? interaction?.user?.id ?? null;
 }

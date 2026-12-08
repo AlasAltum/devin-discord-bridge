@@ -161,6 +161,7 @@ Container environment (set by Terraform, read by `docker/entrypoint.sh` and `bri
 | `GITHUB_TOKEN` | no | Secrets Manager, only when a token is set. The entrypoint also exports it as `GH_TOKEN` for `gh` |
 | `DISCORD_ALLOWED_USER_IDS` | yes, comma-separated digits | task definition |
 | `DISCORD_ALLOWED_GUILD_IDS`, `DISCORD_ALLOWED_CHANNEL_IDS` | no, comma-separated digits | task definition |
+| `DISCORD_ALLOWED_BOT_IDS` | no, comma-separated digits, test-only hook for `scripts/e2e-discord.sh` | never set by Terraform |
 | `ENABLE_SHELL_COMMAND` | no, `true` or `false`, default `true` | task definition (`bots.<key>.enable_shell_command`) |
 | `SHELL_TIMEOUT_SECONDS`, `SHELL_MAX_OUTPUT_BYTES` | no, defaults `120` (1-3600) and `20000` (1-1000000) | bridge only, not set by Terraform |
 | `REPO_URL` | yes | task definition |

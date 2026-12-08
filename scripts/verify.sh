@@ -53,7 +53,7 @@ cp -R modules "$tfcheck/"
 for lock in bootstrap/.terraform.lock.hcl infra/.terraform.lock.hcl; do
   [[ ! -f "$lock" ]] || cp "$lock" "$tfcheck/$lock"
 done
-power_key=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+power_key=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef # gitleaks:allow
 for root in bootstrap infra; do
   echo "== terraform validate ($root)"
   terraform -chdir="$tfcheck/$root" init -backend=false -input=false >/dev/null

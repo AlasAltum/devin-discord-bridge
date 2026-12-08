@@ -1,4 +1,7 @@
 import {
+  editOriginalInteractionResponse,
+  interactionDeferred,
+  interactionDeferredUpdate,
   interactionMessage,
   interactionUpdate,
   interactionUserId,
@@ -6,6 +9,7 @@ import {
   jsonResponse,
   verifyDiscordRequest,
 } from './discord.mjs';
+import { invokeLambdaAsync } from './lambda-invoke.mjs';
 import {
   executePowerCommand,
   parsePowerCommand,
@@ -106,7 +110,51 @@ function lazyAwsOperations(config) {
   };
 }
 
-export async function handleEvent(event, config, operations, nowMs = Date.now()) {
+function parseInteractionCommand(interaction, services) {
+  return interaction.type === 2
+    ? parsePowerCommand(interaction, services)
+    : parsePowerComponent(interaction, services);
+}
+
+async function schedulePowerTask(interaction) {
+  const functionName = process.env.AWS_LAMBDA_FUNCTION_NAME;
+  if (!functionName) throw new Error('AWS_LAMBDA_FUNCTION_NAME is required');
+  await invokeLambdaAsync({
+    functionName,
+    payload: JSON.stringify({ powerTask: { interaction } }),
+  });
+}
+
+export async function performPowerTask(task, config, operations, editResponse = editOriginalInteractionResponse) {
+  const interaction = task?.interaction;
+  if (!interaction) throw new Error('powerTask.interaction is required');
+  const { application_id: applicationId, token } = interaction;
+  if (!applicationId || !token) throw new Error('interaction application_id and token are required');
+
+  const finish = async (content, components = undefined) => {
+    await editResponse(applicationId, token, content, components);
+    return { content, components };
+  };
+
+  if (!isAuthorized(interaction, config.allowedUsers, config.allowedGuilds)) {
+    return finish('You are not allowed to use this command.');
+  }
+  const command = parseInteractionCommand(interaction, config.services);
+  if (command.error) return finish(command.error);
+
+  console.log(`power command user=${interactionUserId(interaction)} action=${command.action} targets=${command.targets.join(',')}`);
+  const components = powerComponents(config.services, command.targets);
+  let result;
+  try {
+    result = await executePowerCommand(command, config.services, operations);
+  } catch (error) {
+    console.error('power command failed:', error);
+    return finish('AWS operation failed. Check the power-control Lambda logs.', components);
+  }
+  return finish(result.content, components);
+}
+
+export async function handleEvent(event, config, operations, nowMs = Date.now(), schedule = null) {
   const verification = verifyDiscordRequest(event, config.publicKey, nowMs);
   if (!verification.ok) {
     console.warn('invalid interaction signature');
@@ -130,11 +178,23 @@ export async function handleEvent(event, config, operations, nowMs = Date.now())
     return interactionMessage('You are not allowed to use this command.');
   }
 
-  const command = interaction.type === 2
-    ? parsePowerCommand(interaction, config.services)
-    : parsePowerComponent(interaction, config.services);
+  const command = parseInteractionCommand(interaction, config.services);
   if (command.error) {
     return interactionMessage(command.error);
+  }
+
+  if (schedule) {
+    if (!interaction.application_id || !interaction.token) {
+      return interactionMessage('This interaction cannot be deferred.');
+    }
+    try {
+      await schedule(interaction);
+    } catch (error) {
+      console.error('power command scheduling failed:', error);
+      return interactionMessage('Could not schedule the AWS operation. Check the power-control Lambda logs.');
+    }
+    console.log(`power command accepted user=${interactionUserId(interaction)} action=${command.action} targets=${command.targets.join(',')}`);
+    return interaction.type === 2 ? interactionDeferred(true) : interactionDeferredUpdate();
   }
 
   try {
@@ -152,5 +212,10 @@ export async function handleEvent(event, config, operations, nowMs = Date.now())
 
 export async function handler(event) {
   const config = loadConfig(process.env);
-  return handleEvent(event, config, lazyAwsOperations(config));
+  const operations = lazyAwsOperations(config);
+  if (event?.powerTask) {
+    await performPowerTask(event.powerTask, config, operations);
+    return { ok: true };
+  }
+  return handleEvent(event, config, operations, Date.now(), schedulePowerTask);
 }

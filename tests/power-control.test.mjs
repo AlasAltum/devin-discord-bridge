@@ -3,7 +3,8 @@ import crypto from 'node:crypto';
 import test from 'node:test';
 
 import { verifyDiscordRequest } from '../modules/power-control/src/discord.mjs';
-import { handleEvent, loadConfig } from '../modules/power-control/src/index.mjs';
+import { handleEvent, loadConfig, performPowerTask } from '../modules/power-control/src/index.mjs';
+import { signedLambdaInvokeRequest } from '../modules/power-control/src/lambda-invoke.mjs';
 
 const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
 const publicDer = publicKey.export({ format: 'der', type: 'spki' });
@@ -68,6 +69,8 @@ function powerInteraction(action, bot = null, userId = '111', guildId = '222') {
   if (bot) subcommand.options.push({ type: 3, name: 'bot', value: bot });
   return {
     type: 2,
+    application_id: 'app-1',
+    token: 'interaction-token',
     guild_id: guildId,
     member: { user: { id: userId } },
     data: {
@@ -80,6 +83,8 @@ function powerInteraction(action, bot = null, userId = '111', guildId = '222') {
 function componentInteraction(customId, componentType = 2, values = []) {
   return {
     type: 3,
+    application_id: 'app-1',
+    token: 'interaction-token',
     guild_id: '222',
     member: { user: { id: '111' } },
     data: {
@@ -228,6 +233,101 @@ test('unknown components and unknown bots do not call AWS', async () => {
     assert.equal(payload.type, 4);
     assert.deepEqual(operations.calls, []);
   }
+});
+
+test('a valid slash command defers and schedules the power task', async () => {
+  const operations = fakeOperations();
+  const interaction = powerInteraction('status');
+  const body = JSON.stringify(interaction);
+  let scheduled;
+  const response = await handleEvent(signedEvent(body), makeConfig(), operations, NOW_MS, async (value) => {
+    scheduled = value;
+  });
+  const payload = JSON.parse(response.body);
+  assert.equal(payload.type, 5);
+  assert.equal(payload.data.flags, 64);
+  assert.deepEqual(scheduled, interaction);
+  assert.deepEqual(operations.calls, []);
+});
+
+test('a valid component interaction defers the message update and schedules the power task', async () => {
+  const operations = fakeOperations();
+  const interaction = componentInteraction('power:status:main');
+  const body = JSON.stringify(interaction);
+  let scheduled;
+  const response = await handleEvent(signedEvent(body), makeConfig(), operations, NOW_MS, async (value) => {
+    scheduled = value;
+  });
+  const payload = JSON.parse(response.body);
+  assert.equal(payload.type, 6);
+  assert.deepEqual(scheduled, interaction);
+  assert.deepEqual(operations.calls, []);
+});
+
+test('an async power task executes ECS work and edits the original interaction response', async () => {
+  const operations = fakeOperations();
+  const edits = [];
+  await performPowerTask(
+    { interaction: powerInteraction('status') },
+    makeConfig(),
+    operations,
+    async (applicationId, token, content, components) => {
+      edits.push({ applicationId, token, content, components });
+    },
+  );
+  assert.deepEqual(operations.calls, [['describe', ['devin-bridge-main']]]);
+  assert.equal(edits.length, 1);
+  assert.equal(edits[0].applicationId, 'app-1');
+  assert.equal(edits[0].token, 'interaction-token');
+  assert.match(edits[0].content, /`main`: desired=1 running=1 pending=0 status=ACTIVE/);
+  assert.deepEqual(edits[0].components[0].components.map((button) => button.custom_id), [
+    'power:on:main',
+    'power:off:main',
+    'power:status:main',
+  ]);
+});
+
+test('an async power task reports AWS failure in the original interaction response', async () => {
+  const operations = {
+    async describe() { throw new Error('boom'); },
+    async update() { throw new Error('boom'); },
+  };
+  const edits = [];
+  await performPowerTask(
+    { interaction: powerInteraction('status') },
+    makeConfig(),
+    operations,
+    async (applicationId, token, content, components) => {
+      edits.push({ applicationId, token, content, components });
+    },
+  );
+  assert.equal(edits.length, 1);
+  assert.match(edits[0].content, /AWS operation failed/);
+  assert.equal(edits[0].components[0].components.length, 3);
+});
+
+test('the asynchronous Lambda invoke request uses a valid SigV4 signature', () => {
+  const payload = '{"powerTask":{"interaction":{"type":2}}}';
+  const { options, body } = signedLambdaInvokeRequest({
+    functionName: 'test-function',
+    payload,
+    now: new Date('2015-08-30T12:36:00Z'),
+    env: {
+      AWS_REGION: 'us-east-2',
+      AWS_ACCESS_KEY_ID: 'AKIDEXAMPLE',
+      AWS_SECRET_ACCESS_KEY: 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY',
+      AWS_SESSION_TOKEN: 'session-token',
+    },
+  });
+  assert.equal(options.hostname, 'lambda.us-east-2.amazonaws.com');
+  assert.equal(options.path, '/2015-03-31/functions/test-function/invocations');
+  assert.equal(options.method, 'POST');
+  assert.equal(options.timeout, 2000);
+  assert.equal(
+    options.headers.authorization,
+    'AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-2/lambda/aws4_request, SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date;x-amz-invocation-type;x-amz-security-token, Signature=6e83e2de3950b80b9e7616aa5ba712348af7c3d69bdf7e9e174998105f384492', // gitleaks:allow
+  );
+  assert.equal(body.toString('utf8'), payload);
 });
 
 test('loadConfig fails closed on a bad public key or empty user allow-list', () => {

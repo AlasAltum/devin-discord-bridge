@@ -80,6 +80,7 @@ def settings(tmp_path, fake_devin):
         allowed_user_ids=frozenset({1}),
         allowed_guild_ids=frozenset(),
         allowed_channel_ids=frozenset(),
+        allowed_bot_ids=frozenset(),
         default_model="swe-2-1-high",
         workdir=tmp_path / "workdir",
         data_dir=tmp_path / "data",

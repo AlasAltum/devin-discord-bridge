@@ -37,6 +37,7 @@ class Settings:
     allowed_user_ids: frozenset[int]
     allowed_guild_ids: frozenset[int]
     allowed_channel_ids: frozenset[int]
+    allowed_bot_ids: frozenset[int]
     default_model: str
     workdir: Path
     data_dir: Path
@@ -83,7 +84,7 @@ class Settings:
             problems.append("DISCORD_ALLOWED_USER_IDS must list at least one user ID")
 
         optional: dict[str, set[int]] = {}
-        for name in ("DISCORD_ALLOWED_GUILD_IDS", "DISCORD_ALLOWED_CHANNEL_IDS"):
+        for name in ("DISCORD_ALLOWED_GUILD_IDS", "DISCORD_ALLOWED_CHANNEL_IDS", "DISCORD_ALLOWED_BOT_IDS"):
             parsed = _ids(get(name))
             if parsed is None:
                 problems.append(f"{name} must be comma-separated digits")
@@ -107,6 +108,7 @@ class Settings:
             allowed_user_ids=frozenset(users),
             allowed_guild_ids=frozenset(optional["DISCORD_ALLOWED_GUILD_IDS"]),
             allowed_channel_ids=frozenset(optional["DISCORD_ALLOWED_CHANNEL_IDS"]),
+            allowed_bot_ids=frozenset(optional["DISCORD_ALLOWED_BOT_IDS"]),
             default_model=get("DEVIN_MODEL"),
             workdir=Path(get("DEVIN_WORKDIR")),
             data_dir=Path(get("DATA_DIR")),

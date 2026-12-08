@@ -50,7 +50,7 @@ The VPC is IPv4 only, on purpose: GitHub does not accept IPv6 connections, so ev
 - Devin runs with all tools auto-approved (`--permission-mode bypass`). Every Discord user in the allow-list has code execution inside the container, with access to the repository, the Devin credential and the GitHub token if set. Only allow-list people you trust like that.
 - `!shell` gives allow-listed users a shell in the container with no model in between. Devin already runs with all tools auto-approved, so they already have code execution, but if you do not want that, set `enable_shell_command = false` for the bot.
 - The allow-list fails closed: an empty or missing `DISCORD_ALLOWED_USER_IDS` stops the bot at startup. Messages from other users are ignored.
-- `/power` uses a public API Gateway endpoint because Discord calls it over HTTPS. It is not possible to source-allow-list Discord: Discord does not publish stable egress IP ranges and cannot send an API Gateway API key header. The Lambda instead verifies Discord's Ed25519 `X-Signature-Ed25519` and `X-Signature-Timestamp` headers over the exact raw request body with the control application's public key, rejects stale timestamps, and only then checks the user and guild allow-lists. The public key is not a secret. The control bot token is never given to Lambda or Terraform. API Gateway throttles the route, and the Lambda role can only describe or update the ECS services of this deployment.
+- `/power` uses a public API Gateway endpoint because Discord calls it over HTTPS. It is not possible to source-allow-list Discord: Discord does not publish stable egress IP ranges and cannot send an API Gateway API key header. The Lambda instead verifies Discord's Ed25519 `X-Signature-Ed25519` and `X-Signature-Timestamp` headers over the exact raw request body with the control application's public key, rejects stale timestamps, and only then checks the user and guild allow-lists. The public key is not a secret. The control bot token is never given to Lambda or Terraform. API Gateway throttles the route. Besides writing logs, the Lambda role can only describe or update the ECS services of this deployment and invoke itself asynchronously.
 - The task role is minimal by default: ECS Exec channel access and mounting its own EFS file system. Anything you add with `task_role_managed_policy_arns` or `task_role_inline_policy_json` is available to every allow-listed user (see "IAM permissions of the agent"). Security groups have no ingress rules.
 - Do not paste secrets in Discord.
 - The Devin credential is the session token `windsurf_api_key` from `~/.local/share/devin/credentials.toml`. There is no standalone API key, and the `WINDSURF_API_KEY` environment variable is not honoured by `devin -p`. The container writes the credential file from `DEVIN_CREDENTIAL`.
@@ -69,6 +69,8 @@ The VPC is IPv4 only, on purpose: GitHub does not accept IPv6 connections, so ev
 ## Power control
 
 Optional `/power on`, `/power off` and `/power status` control the ECS service's `desiredCount`. This is not EC2 start/stop: the deployment is Fargate. `off` stops the task; EFS and the per-channel state survive. `on` starts exactly one task. Starting more than one task is not supported because two tasks would open two Discord gateway connections for the same bot token.
+
+Discord requires the first interaction response within three seconds. The Lambda therefore verifies and authorizes the request, returns Discord's deferred response immediately, invokes itself asynchronously for the ECS operation, and then edits the original interaction response. The slower ECS and Discord API calls do not count against that initial three-second budget.
 
 A separate Discord control application is required. For one Discord application, interactions are delivered either through the Gateway or through an HTTP interactions endpoint, not both. The existing bridge uses the Gateway, so adding an interactions endpoint to it would break `/mcp-add` unless that command were redesigned.
 
@@ -250,6 +252,22 @@ Per bot: one Fargate task (default 1 vCPU, 4 GiB), one EFS file system, secrets 
 - Updating Devin: Devin is installed when the image is built, so a newer Devin needs an uncached build. Run `docker builder prune -af`, then `AWS_REGION=<region> scripts/build-push.sh <ecr_repository_url> <cluster_name>`. The script pushes the image and forces a new deployment of every service.
 - Local checks: `scripts/verify.sh` (add `--docker` to build the image and run `scripts/smoke-test.sh`). No AWS calls.
 
+## E2E tests
+
+`scripts/e2e-discord.sh` tests the real Discord integration end to end, with no AWS: it runs the production container image locally and drives it with a second Discord bot over the REST API. It covers the gateway login, the Message Content intent, mention handling, `!enable`/`!status`/`!repo`, a real Devin prompt round trip and a real attachment download from the Discord CDN. The prompt tests spend real Devin credits.
+
+Setup, once:
+1. Create a private test Discord server.
+2. Create two applications in the Discord developer portal:
+   - **bridge test bot**: same setup as the production bot (Bot, Message Content intent, invited with `bot` scope and the usual permissions). Use a different application than production, so the test never touches real users.
+   - **driver bot**: no privileged intents. Invite it with the `bot` scope and permissions View Channel, Send Messages, Attach Files, Read Message History. It plays the user: it posts the prompts and reads the replies.
+3. Copy `.env.e2e.example` to `.env.e2e` (git-ignored) and fill it in.
+4. Run `scripts/e2e-discord.sh`. It builds `devin-bridge:local` if missing, starts it with a throwaway `/data`, waits for the gateway connection, runs `pytest tests/e2e` and stops the container. Extra arguments are passed to pytest.
+
+How it works: the driver bot is the only principal the bridge accepts (`DISCORD_ALLOWED_USER_IDS` is the driver's user id) and the only bot whose messages pass the bot filter (`DISCORD_ALLOWED_BOT_IDS`, a test-only hook; Terraform never sets it). Because the bridge ignores bot authors by design, E2E automation with a bot driver is impossible without this hook. Using a real user token instead would violate the Discord terms of service.
+
+Not automatable this way: the `/mcp-add` slash command and modal (bots cannot use application commands; that path remains manual or unit-tested), and the one-time registration steps in the Discord developer portal. The `/power` Lambda can be tested without a client by Ed25519-signing interaction payloads and posting them to the API Gateway URL.
+
 ## Teardown
 
 1. Delete ECR images (the repository has no `force_delete`).
@@ -264,9 +282,8 @@ An EC2 fallback is not implemented because Fargate is sufficient.
 
 ## Not verified
 
-- A real Discord login and the Message Content intent behaviour, including a real attachment download from the Discord CDN.
+- A real Discord login and the Message Content intent behaviour, including a real attachment download from the Discord CDN. Now automated in `scripts/e2e-discord.sh`; remove this bullet after the first green run.
 - Real registration of the `/mcp-add` slash command and a real modal submission in Discord.
-- A real Discord round trip of the separate control application: endpoint verification, `/power` registration, and ECS `desiredCount` changes.
 - A real MCP server round trip (an MCP server added with `!mcp` or `/mcp-add` and used by Devin).
 - The behaviour of `devin mcp` on the Linux image with the credential file written by the entrypoint.
 - A real `terraform apply` of the `ENABLE_SHELL_COMMAND` environment variable.

@@ -25,9 +25,10 @@ def test_from_env_ok_and_derived_paths():
 
 def test_optional_lists_and_overrides():
     env = {**GOOD, "DISCORD_ALLOWED_GUILD_IDS": "10", "DISCORD_ALLOWED_CHANNEL_IDS": "20,30",
-           "DEVIN_BIN": "/x/devin", "LOCK_FILE": "/x/lock"}
+           "DISCORD_ALLOWED_BOT_IDS": "40", "DEVIN_BIN": "/x/devin", "LOCK_FILE": "/x/lock"}
     s = Settings.from_env(env)
     assert s.allowed_guild_ids == {10} and s.allowed_channel_ids == {20, 30}
+    assert s.allowed_bot_ids == {40}
     assert s.devin_bin == "/x/devin" and s.lock_file == "/x/lock"
 
 

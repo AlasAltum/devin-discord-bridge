@@ -104,7 +104,7 @@ class Handler:
     async def handle(self, author_id, guild_id, channel_id, author_is_bot, display_name, text, reply, attachments=(), mentioned=False, parent_id=None, channel_name=None):
         """One Discord message. `text` has the bot mention removed. Server channels need `mentioned`;
         direct messages (no guild) do not. `parent_id` is the channel of a thread."""
-        if author_is_bot:
+        if author_is_bot and author_id not in self.settings.allowed_bot_ids:
             return
         if not self.is_allowed(author_id, guild_id, channel_id):
             return
