@@ -185,18 +185,42 @@ def test_empty_output(make_handler, monkeypatch):
     assert send(make_handler(), "x").texts == ["(no output)"]
 
 
-def test_long_output_is_one_message_with_the_full_text_attached(make_handler, monkeypatch, settings):
+def test_long_output_is_split_and_the_rest_is_attached(make_handler, monkeypatch, settings):
     full = "\n".join(["line " + "z" * 90 + f" {i}" for i in range(500)])  # about 50000 characters
     monkeypatch.setenv("FAKE_DEVIN_OUTPUT", full)
     monkeypatch.setenv("FAKE_DEVIN_OUTBOX_FILE", "result.png")
     out = send(make_handler(), "x")
-    assert len(out.items) == 1  # never split into several messages
-    text, files = out.items[0]
-    assert 0 < len(text) <= 2000 and "answer.md" in text
-    assert text.startswith("line zzz")
-    assert [p.name for p in files] == ["answer.md", "result.png"]
-    assert out.file_texts["answer.md"] == full
+    pieces, note = out.items[:5], out.items[5]
+    assert len(out.items) == 6  # five text pieces and the overflow note
+    assert all(0 < len(text) <= 2000 for text, _ in pieces)
+    assert all(files is None for _, files in pieces[1:])
+    assert [p.name for p in pieces[0][1]] == ["result.png"]
+    assert pieces[0][0].startswith("line zzz")
+    assert all(text.endswith(tuple(f" {i}" for i in range(500))) for text, _ in pieces)  # split at newlines, not mid-line
+    assert note[0] == "[... the answer continues in the attached answer.md]"
+    assert [f.name for f in note[1]] == ["answer.md"]
+    assert "line " + "z" * 90 + " 499" in out.file_texts["answer.md"]
+    inline = "\n".join(text for text, _ in pieces) + "\n" + out.file_texts["answer.md"]
+    for i in range(0, 500, 137):  # no line is lost between the pieces and the attachment
+        assert "line " + "z" * 90 + f" {i}" in inline
     assert not (settings.data_dir / "replies").exists() or list((settings.data_dir / "replies").iterdir()) == []
+
+
+def test_medium_output_is_split_without_a_file(make_handler, monkeypatch):
+    text = "\n".join(["line " + "z" * 90 + f" {i}" for i in range(50)])  # about 5000 characters
+    monkeypatch.setenv("FAKE_DEVIN_OUTPUT", text)
+    out = send(make_handler(), "x")
+    assert 2 <= len(out.items) <= 3
+    assert all(len(t) <= 2000 for t in out.texts)
+    assert all(files is None for _, files in out.items)
+    assert "\n".join(out.texts).count("line ") == 50
+
+
+def test_output_of_exactly_five_pieces_has_no_attachment(make_handler, monkeypatch):
+    monkeypatch.setenv("FAKE_DEVIN_OUTPUT", "x" * 2000 * 5)
+    out = send(make_handler(), "x")
+    assert out.texts == ["x" * 2000] * 5
+    assert all(files is None for _, files in out.items)
 def test_text_up_to_2000_characters_stays_inline(make_handler, monkeypatch):
     monkeypatch.setenv("FAKE_DEVIN_OUTPUT", "a" * 2000)
     out = send(make_handler(), "x")
