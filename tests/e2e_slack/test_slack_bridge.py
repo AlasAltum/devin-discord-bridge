@@ -255,6 +255,70 @@ def test_slack_mcp_add_modal_roundtrip(tmp_path, fake_devin):
     run(go())
 
 
+def test_slack_unapproved_file_does_not_use_files_info(tmp_path, fake_devin):
+    async def go():
+        server = FakeSlackServer()
+        await server.start()
+        proc = None
+        try:
+            proc = await start_bridge(server, tmp_path, fake_devin)
+            before_acks = len(server.socket_acks)
+            await server.inject_message(
+                f"<@{BOT_USER}> inspect this",
+                user="UUNAPPROVED",
+                files=[{"id": "FCONNECT", "file_access": "check_file_info"}],
+            )
+
+            async def event_processed():
+                while len(server.socket_acks) <= before_acks:
+                    await asyncio.sleep(0.05)
+
+            await asyncio.wait_for(event_processed(), 5)
+            await asyncio.sleep(0.2)  # a pre-authorization files.info call would be visible by now
+            assert server.files_info_calls == []
+        finally:
+            if proc is not None:
+                logs = await stop_bridge(proc)
+                assert "Traceback" not in logs, logs[-3000:]
+            await server.stop()
+
+    run(go())
+
+
+def test_slack_mcp_add_dm_confirmation_is_ephemeral(tmp_path, fake_devin):
+    async def go():
+        server = FakeSlackServer()
+        await server.start()
+        proc = None
+        try:
+            proc = await start_bridge(server, tmp_path, fake_devin)
+            dm = "DMCHANNEL1"
+            await server.inject_slash_command(channel=dm)
+
+            async def view_opened():
+                while not server.views_opened:
+                    await asyncio.sleep(0.05)
+                return server.views_opened[0]
+
+            view = await asyncio.wait_for(view_opened(), 5)
+            await server.inject_view_submission(view, {
+                "name": "example",
+                "target": "https://example.com/mcp",
+                "env": "",
+                "headers": "",
+            })
+            response = await server.wait_ephemeral("Added MCP server example")
+            assert response["channel"] == dm
+            assert not [m for m in server.messages if m.get("channel") == dm]
+        finally:
+            if proc is not None:
+                logs = await stop_bridge(proc)
+                assert "Traceback" not in logs, logs[-3000:]
+            await server.stop()
+
+    run(go())
+
+
 def test_slack_output_escapes_broadcast_mentions(tmp_path, fake_devin):
     async def go():
         server = FakeSlackServer()

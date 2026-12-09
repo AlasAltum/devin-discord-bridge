@@ -11,6 +11,11 @@ def test_slack_labelled_link_markup_uses_the_target_url():
     assert _message_text(text) == "read https://example.com/docs first"
 
 
+def test_slack_message_text_decodes_entities_inside_link_urls():
+    text = "read <https://example.com/?a=1&amp;b=2|query> &amp; compare"
+    assert _message_text(text) == "read https://example.com/?a=1&b=2 & compare"
+
+
 def test_slack_output_escapes_mentions_links_and_ampersands():
     raw = "<!channel> <@U123> <https://evil.example|click> & <b>"
     assert _escape_mrkdwn(raw) == (

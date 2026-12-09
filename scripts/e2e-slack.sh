@@ -27,8 +27,19 @@ DEVIN_MODEL=${E2E_MODEL:-swe-2-1-high}
 IMAGE=${E2E_IMAGE:-devin-bridge:local}
 
 slack_identity() { # slack_identity <token> — prints "<user_id> <bot_id> <team_id>", nothing secret
-  curl -fsS -H "Authorization: Bearer $1" https://slack.com/api/auth.test 2>/dev/null \
-    | python3 -c 'import json,sys; d=json.load(sys.stdin); print(str(d.get("user_id") or ""), str(d.get("bot_id") or ""), str(d.get("team_id") or ""))'
+  # Keep the token out of curl's argv: command lines are visible in the local process list.
+  SLACK_AUTH_TOKEN="$1" python3 -c '
+import json, os, sys, urllib.request
+req = urllib.request.Request("https://slack.com/api/auth.test", headers={"Authorization": "Bearer " + os.environ["SLACK_AUTH_TOKEN"]})
+try:
+    with urllib.request.urlopen(req, timeout=15) as response:
+        d = json.load(response)
+except Exception:
+    sys.exit(1)
+if not d.get("ok"):
+    sys.exit(1)
+print(str(d.get("user_id") or ""), str(d.get("bot_id") or ""), str(d.get("team_id") or ""))
+' 2>/dev/null
 }
 
 echo "== resolving Slack app identities"
@@ -45,23 +56,30 @@ if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
 fi
 
 NAME="devin-bridge-slack-e2e-$$"
+env_file=""
 cleanup() {
   docker stop "$NAME" >/dev/null 2>&1 || true
+  [[ -z "$env_file" ]] || rm -f "$env_file"
 }
 trap cleanup EXIT
 
 echo "== starting the bridge container"
-docker run -d --rm --init --name "$NAME" \
-  -e BRIDGE_PLATFORM=slack \
-  -e SLACK_BOT_TOKEN="$E2E_SLACK_BRIDGE_BOT_TOKEN" \
-  -e SLACK_APP_TOKEN="$E2E_SLACK_BRIDGE_APP_TOKEN" \
-  -e DEVIN_CREDENTIAL="$DEVIN_CREDENTIAL" \
-  -e SLACK_ALLOWED_USER_IDS="$DRIVER_USER,$DRIVER_BOT" \
-  -e SLACK_ALLOWED_BOT_IDS="$DRIVER_USER,$DRIVER_BOT" \
-  -e SLACK_ALLOWED_TEAM_IDS="$DRIVER_TEAM" \
-  -e REPO_URL="$REPO_URL" \
-  -e DEVIN_MODEL="$DEVIN_MODEL" \
-  "$IMAGE" >/dev/null
+env_file=$(mktemp)
+chmod 600 "$env_file"
+cat >"$env_file" <<EOF
+BRIDGE_PLATFORM=slack
+SLACK_BOT_TOKEN=$E2E_SLACK_BRIDGE_BOT_TOKEN
+SLACK_APP_TOKEN=$E2E_SLACK_BRIDGE_APP_TOKEN
+DEVIN_CREDENTIAL=$DEVIN_CREDENTIAL
+SLACK_ALLOWED_USER_IDS=$DRIVER_USER,$DRIVER_BOT
+SLACK_ALLOWED_BOT_IDS=$DRIVER_USER,$DRIVER_BOT
+SLACK_ALLOWED_TEAM_IDS=$DRIVER_TEAM
+REPO_URL=$REPO_URL
+DEVIN_MODEL=$DEVIN_MODEL
+EOF
+docker run -d --rm --init --name "$NAME" --env-file "$env_file" "$IMAGE" >/dev/null
+rm -f "$env_file"
+env_file=""
 
 echo "== waiting for the Slack Socket Mode connection"
 ready=false

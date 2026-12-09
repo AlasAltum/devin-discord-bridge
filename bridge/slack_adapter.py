@@ -7,6 +7,7 @@ in a thread where the bot participates continue the same Devin session.
 """
 
 import asyncio
+import html
 import json
 import logging
 import re
@@ -36,8 +37,8 @@ SLACK_CHANNEL_REF_RE = re.compile(r"&lt;#([A-Za-z0-9_-]+)&gt;")
 
 
 def _message_text(text: str) -> str:
-    """Turn Slack's `<url|label>` link markup back into the URL it points to."""
-    return SLACK_LINK_RE.sub(lambda m: m.group(1), text)
+    """Turn Slack link markup back into URLs and decode Slack's HTML entities."""
+    return html.unescape(SLACK_LINK_RE.sub(lambda m: m.group(1), text))
 
 
 def _escape_mrkdwn(text: str) -> str:
@@ -213,13 +214,15 @@ class SlackAdapter:
             # at the enabled Slack channel and therefore at its repository.
             conversation_id, parent_id = f"{channel}:{thread_root}", channel
 
-        attachments = await self._incoming_files(event)
-        if not text.strip() and not attachments:
-            return
         if bot_message and user not in self.settings.allowed_bot_ids:
             return
         access_team = None if is_dm else team
         if not self.handler.is_allowed(user, access_team, channel):
+            return
+        # Resolving Slack Connect placeholders calls files.info, so do it only
+        # after the sender has passed the workspace/user/bot allow-list checks.
+        attachments = await self._incoming_files(event)
+        if not text.strip() and not attachments:
             return
         author_is_bot = bot_message
         display_name = await self._display_name(user)
@@ -418,10 +421,7 @@ class SlackAdapter:
 
         async def reply(text: str, files=None) -> None:
             safe_text = _escape_mrkdwn(text)
-            if channel.startswith("D"):
-                await client.chat_postMessage(channel=channel, text=safe_text, mrkdwn=True)
-            else:
-                await client.chat_postEphemeral(channel=channel, user=user, text=safe_text)
+            await client.chat_postEphemeral(channel=channel, user=user, text=safe_text)
 
         await self.handler.mcp_add_form(
             user,

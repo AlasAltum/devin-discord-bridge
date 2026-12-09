@@ -46,6 +46,7 @@ class FakeSlackServer:
         self.views_opened: list[dict] = []
         self.uploads: list[dict] = []
         self.socket_acks: list[dict] = []
+        self.files_info_calls: list[str] = []
         self.channel_messages: dict[str, dict[str, dict]] = {CHANNEL: {}}
         self._sockets: set[web.WebSocketResponse] = set()
         self._socket_connected = asyncio.Event()
@@ -165,6 +166,7 @@ class FakeSlackServer:
             self.views_opened.append(view)
             return web.json_response({"ok": True, "view": view})
         if method == "files.info":
+            self.files_info_calls.append(str(params.get("file") or ""))
             if params.get("file") != "FCONNECT":
                 return web.json_response({"ok": False, "error": "file_not_found"})
             return web.json_response({"ok": True, "file": {
@@ -258,7 +260,7 @@ class FakeSlackServer:
         }
         await self._broadcast(envelope)
 
-    async def inject_slash_command(self, command: str = "/mcp-add") -> str:
+    async def inject_slash_command(self, command: str = "/mcp-add", *, channel: str = CHANNEL) -> str:
         trigger = "trigger-" + secrets.token_hex(4)
         await self._broadcast({
             "envelope_id": "E" + secrets.token_hex(6),
@@ -268,7 +270,7 @@ class FakeSlackServer:
                 "token": "verification-token",
                 "team_id": TEAM,
                 "team_domain": "fake",
-                "channel_id": CHANNEL,
+                "channel_id": channel,
                 "channel_name": CHANNEL_NAME,
                 "user_id": USER,
                 "user_name": "alice",
