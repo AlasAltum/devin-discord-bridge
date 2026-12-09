@@ -184,11 +184,14 @@ class SlackAdapter:
         if not user or user in own_ids or event.get("bot_id") in own_ids:
             return
 
-        text = _message_text(event.get("text") or "")
+        raw_text = event.get("text") or ""
         mention = BOT_MENTION_RE.format(self.bot_user_id or "\x00")
-        mentioned = mention_event or mention in text
-        if mention in text:
-            text = re.sub(rf"<@!?{re.escape(self.bot_user_id or '')}>", "", text).strip()
+        mentioned = mention_event or mention in raw_text
+        if mention in raw_text:
+            raw_text = re.sub(rf"<@!?{re.escape(self.bot_user_id or '')}>", "", raw_text).strip()
+        # Decode entities only after mention detection: Slack encodes mention-like
+        # text in quotes/code, and decoding it first would make it look like a mention.
+        text = _message_text(raw_text)
 
         ts = event.get("ts") or event.get("event_ts") or ""
         thread_root = event.get("thread_ts") or ts

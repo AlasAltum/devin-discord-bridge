@@ -255,6 +255,34 @@ def test_slack_mcp_add_modal_roundtrip(tmp_path, fake_devin):
     run(go())
 
 
+def test_slack_quoted_bot_mention_does_not_start_task(tmp_path, fake_devin):
+    async def go():
+        server = FakeSlackServer()
+        await server.start()
+        proc = None
+        try:
+            proc = await start_bridge(server, tmp_path, fake_devin)
+            enable_ts = await server.inject_message(f"<@{BOT_USER}> !enable")
+            await server.wait_message("listens in this channel", thread_ts=enable_ts)
+
+            before_acks = len(server.socket_acks)
+            quoted_ts = await server.inject_message(f"&lt;@{BOT_USER}&gt; explain this syntax")
+            async def event_processed():
+                while len(server.socket_acks) <= before_acks:
+                    await asyncio.sleep(0.05)
+
+            await asyncio.wait_for(event_processed(), 5)
+            await asyncio.sleep(0.2)
+            assert not [m for m in server.messages if m.get("thread_ts") == quoted_ts]
+        finally:
+            if proc is not None:
+                logs = await stop_bridge(proc)
+                assert "Traceback" not in logs, logs[-3000:]
+            await server.stop()
+
+    run(go())
+
+
 def test_slack_unapproved_file_does_not_use_files_info(tmp_path, fake_devin):
     async def go():
         server = FakeSlackServer()
