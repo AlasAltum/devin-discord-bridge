@@ -194,6 +194,10 @@ class Handler:
         enabled = self.state.enabled_channels
         return channel_id in enabled or (parent_id is not None and parent_id in enabled)
 
+    def _forget_channel_sessions(self, channel_id) -> None:
+        """Forget sessions reset with a channel. Adapters with child conversations extend this."""
+        self.state.sessions.pop(channel_id, None)
+
     def _owner(self, ctx: Ctx) -> PlatformId:
         """The enabled channel whose repository this message uses (a thread uses its parent's)."""
         enabled = self.state.enabled_channels
@@ -243,28 +247,32 @@ class Handler:
         log.info("prompt of %d chars from user %s", len(prompt), author_id)
         st = self.state
         result = await self.runner.run(prompt, st.model, st.sessions.get(channel_id), display_name, workdir)
-        if result.busy:
-            if queued:
-                return True
-            await reply(result.stdout + " Or queue it with `!queue <your prompt>`.")
+        try:
+            if result.busy:
+                if queued:
+                    return True
+                await reply(result.stdout + " Or queue it with `!queue <your prompt>`.")
+                return False
+            if result.cancelled:
+                await reply("Cancelled.")
+                return False
+            if result.returncode != 0:
+                msg = f"Devin exited with code {result.returncode}"
+                if result.stderr:
+                    msg += "\n" + result.stderr[-1500:]
+                await reply(msg)
+                return False
+            if result.session_id:
+                st.sessions[channel_id] = result.session_id
+                st.save()
+            body = result.stdout or "(no output)"
+            if result.skipped:
+                body += "\n\nNot attached (over 8 MiB or more than 10 files): " + ", ".join(result.skipped)
+            await self._send(reply, body, result.files)
             return False
-        if result.cancelled:
-            await reply("Cancelled.")
-            return False
-        if result.returncode != 0:
-            msg = f"Devin exited with code {result.returncode}"
-            if result.stderr:
-                msg += "\n" + result.stderr[-1500:]
-            await reply(msg)
-            return False
-        if result.session_id:
-            st.sessions[channel_id] = result.session_id
-            st.save()
-        body = result.stdout or "(no output)"
-        if result.skipped:
-            body += "\n\nNot attached (over 8 MiB or more than 10 files): " + ", ".join(result.skipped)
-        await self._send(reply, body, result.files)
-        return False
+        finally:
+            if result.files_dir is not None:
+                shutil.rmtree(result.files_dir, ignore_errors=True)
 
     async def _refresh_presence(self) -> None:
         if self.presence is None:
@@ -443,13 +451,13 @@ class Handler:
             return
         self.state.repos[key] = rel
         self.state.enabled_channels.add(key)
-        self.state.sessions.pop(key, None)  # a new project starts with a fresh session
+        self._forget_channel_sessions(key)  # a new project starts with fresh sessions
         self.state.save()
         await self._say(reply, f"Cloned into `{rel}`. The bot listens in this channel and works in that repository with a fresh Devin session.\n" + await repos.describe(path))
 
     async def _cmd_disable(self, args, reply, ctx):
         self.state.enabled_channels.discard(ctx.channel_id)
-        self.state.sessions.pop(ctx.channel_id, None)
+        self._forget_channel_sessions(ctx.channel_id)
         self.state.save()
         await reply("The bot no longer listens in this channel and its Devin session was forgotten. The repository folder is kept, `!enable` uses it again.")
 

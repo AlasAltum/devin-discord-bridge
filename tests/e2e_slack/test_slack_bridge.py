@@ -109,6 +109,8 @@ def test_slack_socket_mode_threaded_prompt_and_followup(tmp_path, fake_devin):
 
             await server.inject_message("continue in the same thread", thread_ts=prompt_ts)
             await wait_count(server, "fake devin output", 2, thread_ts=prompt_ts)
+            await server.inject_message("broadcast follow-up", thread_ts=prompt_ts, subtype="thread_broadcast")
+            await wait_count(server, "fake devin output", 3, thread_ts=prompt_ts)
 
             argv = (tmp_path / "argv.log").read_bytes().split(b"\0")
             assert b"-r" in argv
@@ -164,6 +166,59 @@ def test_slack_channel_isolation_and_unengaged_messages(tmp_path, fake_devin):
     run(go())
 
 
+def test_slack_disable_forgets_thread_sessions(tmp_path, fake_devin):
+    async def go():
+        server = FakeSlackServer()
+        await server.start()
+        proc = None
+        try:
+            proc = await start_bridge(server, tmp_path, fake_devin)
+            enable_ts = await server.inject_message(f"<@{BOT_USER}> !enable")
+            await server.wait_message("listens in this channel", thread_ts=enable_ts)
+            prompt_ts = await server.inject_message(f"<@{BOT_USER}> first task")
+            await server.wait_message("fake devin output", thread_ts=prompt_ts)
+
+            disable_ts = await server.inject_message(f"<@{BOT_USER}> !disable")
+            await server.wait_message("no longer listens", thread_ts=disable_ts)
+            enable_again_ts = await server.inject_message(f"<@{BOT_USER}> !enable")
+            await server.wait_message("listens in this channel", thread_ts=enable_again_ts)
+            await server.inject_message("continue after re-enable", thread_ts=prompt_ts)
+            await wait_count(server, "fake devin output", 2, thread_ts=prompt_ts)
+
+            state = json.loads((tmp_path / "data" / "bridge" / "state.json").read_text())
+            assert state["sessions"][f"{CHANNEL}:{prompt_ts}"] == "sess-2"
+        finally:
+            if proc is not None:
+                logs = await stop_bridge(proc)
+                assert "Traceback" not in logs, logs[-3000:]
+            await server.stop()
+
+    run(go())
+
+
+def test_slack_direct_message_needs_no_enable(tmp_path, fake_devin):
+    async def go():
+        server = FakeSlackServer()
+        await server.start()
+        proc = None
+        try:
+            proc = await start_bridge(server, tmp_path, fake_devin)
+            dm = "DMCHANNEL1"
+            await server.inject_message("direct task", channel=dm)
+            answer = await server.wait_message("fake devin output")
+            assert answer["channel"] == dm
+            assert "not enabled" not in answer["text"]
+            state = json.loads((tmp_path / "data" / "bridge" / "state.json").read_text())
+            assert state["sessions"][dm] == "sess-1"
+        finally:
+            if proc is not None:
+                logs = await stop_bridge(proc)
+                assert "Traceback" not in logs, logs[-3000:]
+            await server.stop()
+
+    run(go())
+
+
 def test_slack_mcp_add_modal_roundtrip(tmp_path, fake_devin):
     async def go():
         server = FakeSlackServer()
@@ -200,6 +255,32 @@ def test_slack_mcp_add_modal_roundtrip(tmp_path, fake_devin):
     run(go())
 
 
+def test_slack_output_escapes_broadcast_mentions(tmp_path, fake_devin):
+    async def go():
+        server = FakeSlackServer()
+        await server.start()
+        proc = None
+        output = "ping <!channel> & <@UUSER1> <https://evil.example|click>"
+        try:
+            proc = await start_bridge(server, tmp_path, fake_devin, {"FAKE_DEVIN_OUTPUT": output})
+            enable_ts = await server.inject_message(f"<@{BOT_USER}> !enable")
+            await server.wait_message("listens in this channel", thread_ts=enable_ts)
+            prompt_ts = await server.inject_message(f"<@{BOT_USER}> say it exactly")
+            answer = await server.wait_message("ping", thread_ts=prompt_ts)
+            assert "&lt;!channel&gt;" in answer["text"]
+            assert "&lt;@UUSER1&gt;" in answer["text"]
+            assert "&lt;https://evil.example|click&gt;" in answer["text"]
+            assert "&amp;" in answer["text"]
+            assert "<!channel>" not in answer["text"]
+        finally:
+            if proc is not None:
+                logs = await stop_bridge(proc)
+                assert "Traceback" not in logs, logs[-3000:]
+            await server.stop()
+
+    run(go())
+
+
 def test_slack_image_attachment_roundtrip(tmp_path, fake_devin):
     async def go():
         server = FakeSlackServer()
@@ -217,6 +298,37 @@ def test_slack_image_attachment_roundtrip(tmp_path, fake_devin):
                 "url_private_download": f"http://127.0.0.1:{server.port}/files/pixel.png",
             }]
             prompt_ts = await server.inject_message(f"<@{BOT_USER}> inspect this image", files=files)
+            answer = await server.wait_message("fake devin output", thread_ts=prompt_ts)
+            assert "Skipped attachments" not in answer["text"]
+            argv = (tmp_path / "argv.log").read_bytes()
+            assert b"image-1.png" in argv
+        finally:
+            if proc is not None:
+                logs = await stop_bridge(proc)
+                assert "Traceback" not in logs, logs[-3000:]
+            await server.stop()
+
+    run(go())
+
+
+def test_slack_connect_file_placeholder_is_resolved(tmp_path, fake_devin):
+    async def go():
+        server = FakeSlackServer()
+        await server.start()
+        proc = None
+        try:
+            proc = await start_bridge(server, tmp_path, fake_devin)
+            enable_ts = await server.inject_message(f"<@{BOT_USER}> !enable")
+            await server.wait_message("listens in this channel", thread_ts=enable_ts)
+            files = [{
+                "id": "FCONNECT",
+                "mode": "file_access",
+                "file_access": "check_file_info",
+                "created": 0,
+                "timestamp": 0,
+                "user": "",
+            }]
+            prompt_ts = await server.inject_message(f"<@{BOT_USER}> inspect the shared image", files=files)
             answer = await server.wait_message("fake devin output", thread_ts=prompt_ts)
             assert "Skipped attachments" not in answer["text"]
             argv = (tmp_path / "argv.log").read_bytes()

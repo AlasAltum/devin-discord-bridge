@@ -164,6 +164,16 @@ class FakeSlackServer:
             view["id"] = "V" + secrets.token_hex(4)
             self.views_opened.append(view)
             return web.json_response({"ok": True, "view": view})
+        if method == "files.info":
+            if params.get("file") != "FCONNECT":
+                return web.json_response({"ok": False, "error": "file_not_found"})
+            return web.json_response({"ok": True, "file": {
+                "id": "FCONNECT",
+                "name": "connect.png",
+                "mimetype": "image/png",
+                "size": 95,
+                "url_private_download": f"http://{request.host}/files/pixel.png",
+            }})
         if method == "files.getUploadURLExternal":
             file_id = "F" + secrets.token_hex(4)
             return web.json_response({
@@ -202,6 +212,7 @@ class FakeSlackServer:
         thread_ts: str | None = None,
         files: list[dict] | None = None,
         bot: bool = False,
+        subtype: str | None = None,
     ) -> str:
         """Store and deliver one Slack message event; returns its ts."""
         ts = self._ts()
@@ -214,6 +225,8 @@ class FakeSlackServer:
             "channel": channel,
             "team": TEAM,
         }
+        if subtype is not None:
+            event["subtype"] = subtype
         if bot:
             event.pop("user", None)  # bot_message events commonly carry bot_id without user
             event["bot_id"] = "BDRIVER"

@@ -9,6 +9,7 @@ import re
 import shutil
 import signal
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -36,6 +37,7 @@ class RunResult:
     cancelled: bool = False
     busy: bool = False
     files: list[Path] = field(default_factory=list)
+    files_dir: Path | None = None  # per-run staging directory the handler removes after sending
     skipped: list[str] = field(default_factory=list)
     session_id: str | None = None  # Devin session the run used or created
 
@@ -97,6 +99,7 @@ class Runner:
             self._cancel_requested = False
             await self._notify()
             files: list[Path] = []
+            files_dir: Path | None = None
             skipped: list[str] = []
 
             _empty_dir(s.outbox)
@@ -124,6 +127,18 @@ class Runner:
             out, err = await proc.communicate()
             if not self._cancel_requested:
                 files, skipped = _collect_outbox(s.outbox)
+                if files:
+                    # Move the files while the run lock is still held. The next task may
+                    # empty the shared outbox before this answer has finished uploading.
+                    files_dir = s.data_dir / "replies" / uuid.uuid4().hex
+                    files_dir.mkdir(parents=True, exist_ok=True)
+                    staged = []
+                    for path in files:
+                        target = files_dir / path.name
+                        shutil.move(str(path), target)
+                        staged.append(target)
+                    files = staged
+                _empty_dir(s.outbox)
             log.info("devin exited with code %s", proc.returncode)
             if session_id is None and proc.returncode == 0 and not self._cancel_requested:
                 session_id = await self._new_session(known, workdir)
@@ -134,6 +149,7 @@ class Runner:
                 stderr=strip_ansi(err.decode(errors="replace")).strip(),
                 cancelled=self._cancel_requested,
                 files=files,
+                files_dir=files_dir,
                 skipped=skipped,
             )
         finally:

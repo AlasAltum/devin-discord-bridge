@@ -134,7 +134,9 @@ def test_outbox_emptied_before_run_and_files_collected(runner, settings, monkeyp
     monkeypatch.setenv("FAKE_DEVIN_OUTBOX_FILE", "result.png")
     res = asyncio.run(runner.run("x", "m", None, "a"))
     assert [p.name for p in res.files] == ["result.png"]
-    assert sorted(p.name for p in out.iterdir()) == ["result.png"]
+    assert res.files_dir is not None and res.files[0].parent == res.files_dir
+    assert res.files[0].exists()
+    assert list(out.iterdir()) == []
 
 
 def test_outbox_skips_symlinks_dirs_oversize_and_extra(runner, settings, monkeypatch, tmp_path):
@@ -160,6 +162,7 @@ def test_outbox_skips_symlinks_dirs_oversize_and_extra(runner, settings, monkeyp
     assert "link.txt" not in names and "subdir" not in names and "big.bin" not in names
     assert len(names) == MAX_FILES and names == sorted(names)
     assert "big.bin" in res.skipped and len(res.skipped) == 2
+    assert list(out.iterdir()) == []
 
 
 def test_list_models_and_passthrough(runner):
