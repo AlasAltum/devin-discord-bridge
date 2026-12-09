@@ -2,7 +2,7 @@ import asyncio
 
 import discord
 
-import bridge.__main__ as glue
+import bridge.discord_adapter as glue
 
 
 def test_modal_fields_within_discord_limits(make_handler):

@@ -206,6 +206,39 @@ def test_long_output_is_split_and_the_rest_is_attached(make_handler, monkeypatch
     assert not (settings.data_dir / "replies").exists() or list((settings.data_dir / "replies").iterdir()) == []
 
 
+def test_outbox_file_is_stable_while_reply_uploads(make_handler, monkeypatch, settings):
+    monkeypatch.setenv("FAKE_DEVIN_OUTBOX_FILE", "result.png")
+    monkeypatch.setenv("FAKE_DEVIN_OUTBOX_CONTENT", "first")
+
+    async def scenario():
+        h = make_handler()
+        started = asyncio.Event()
+        release = asyncio.Event()
+        first_files: dict[str, str] = {}
+
+        async def slow_reply(text, files=None):
+            if files:
+                started.set()
+                await release.wait()
+                for f in files:
+                    first_files[f.name] = f.read_text()
+
+        task = asyncio.create_task(h.handle(1, None, 1, False, "alice", "first", slow_reply))
+        await asyncio.wait_for(started.wait(), 5)
+
+        monkeypatch.setenv("FAKE_DEVIN_OUTBOX_CONTENT", "second")
+        second = Replies()
+        await h.handle(1, None, 1, False, "bob", "second", second)
+        assert second.file_texts["result.png"] == "second"
+
+        release.set()
+        await asyncio.wait_for(task, 5)
+        return first_files
+
+    assert asyncio.run(scenario()) == {"result.png": "first"}
+    assert not (settings.data_dir / "replies").exists() or list((settings.data_dir / "replies").iterdir()) == []
+
+
 def test_medium_output_is_split_without_a_file(make_handler, monkeypatch):
     text = "\n".join(["line " + "z" * 90 + f" {i}" for i in range(50)])  # about 5000 characters
     monkeypatch.setenv("FAKE_DEVIN_OUTPUT", text)
@@ -549,7 +582,7 @@ def test_shell_env_dump_warns_and_masks_secrets(settings, make_handler, monkeypa
     assert "devin-secret-value-123" not in body and "gh-secret-value-456" not in body
     assert "DEVIN_CREDENTIAL=***" in body
 def test_shell_discord_token_is_masked(settings, make_handler):
-    out = send(make_handler(), f"!shell echo {settings.discord_token}")
-    assert settings.discord_token not in out.joined and "***" in out.joined
+    out = send(make_handler(), f"!shell echo {settings.messaging_token}")
+    assert settings.messaging_token not in out.joined and "***" in out.joined
 def test_shell_normal_command_has_no_warning(make_handler):
     assert send(make_handler(), "!shell echo environment").texts == ["environment"]

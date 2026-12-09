@@ -72,7 +72,8 @@ cp infra/variables.tf "$vdir/"
 tf_var_check() { # tf_var_check <ok|fail> <bots json> [aws_profile]
   local want="$1" out
   local -a vars=(TF_VAR_aws_region=eu-west-1 TF_VAR_devin_credential=x
-    'TF_VAR_discord_bot_tokens={"a":"t"}' "TF_VAR_bots=$2")
+    'TF_VAR_discord_bot_tokens={"a":"t"}' 'TF_VAR_slack_bot_tokens={"a":"t"}'
+    'TF_VAR_slack_app_tokens={"a":"t"}' "TF_VAR_bots=$2")
   if (($# >= 3)); then vars+=("TF_VAR_aws_profile=$3"); fi
   # A validation failure reports "Invalid value for variable", a type error "Invalid value for input variable".
   # terraform console exits 0 even when a variable validation fails, so read its output.
@@ -96,6 +97,11 @@ tf_var_check ok "{\"a\":{$base,\"enable_shell_command\":false}}"
 tf_var_check fail "{\"a\":{$base,\"enable_shell_command\":\"maybe\"}}"
 tf_var_check ok "{\"a\":{$base}}" "some-profile"
 tf_var_check fail "{\"a\":{$base}}" ""
+slackbase='"repo_url":"https://github.com/o/r.git","allowed_user_ids":["U123"],"platform":"slack"'
+tf_var_check ok "{\"a\":{$slackbase}}"
+tf_var_check fail "{\"a\":{\"repo_url\":\"https://github.com/o/r.git\",\"allowed_user_ids\":[\"U123\"],\"platform\":\"teams\"}}"
+tf_var_check fail "{\"a\":{\"repo_url\":\"https://github.com/o/r.git\",\"allowed_user_ids\":[\"not alphanumeric!\"],\"platform\":\"slack\"}}"
+tf_var_check fail "{\"a\":{\"repo_url\":\"https://github.com/o/r.git\",\"allowed_user_ids\":[\"U123\"]}}"
 # A tfvars file cannot call jsonencode(); the documented heredoc form must pass the JSON validation.
 cat >"$vdir/heredoc.tfvars" <<'TFVARS'
 aws_region         = "eu-west-1"
@@ -118,7 +124,8 @@ if [[ "$out" == *"Error:"* ]]; then echo "ERROR: heredoc tfvars example rejected
 extra_var_check() { # extra_var_check <ok|fail> VAR=value...
   local want="$1" out; shift
   out=$(echo 'keys(var.bots)' | env TF_VAR_aws_region=eu-west-1 TF_VAR_devin_credential=x \
-    'TF_VAR_discord_bot_tokens={"a":"t"}' "TF_VAR_bots={\"a\":{$base}}" "$@" terraform -chdir="$vdir" console 2>&1 || true)
+    'TF_VAR_discord_bot_tokens={"a":"t"}' 'TF_VAR_slack_bot_tokens={"a":"t"}' 'TF_VAR_slack_app_tokens={"a":"t"}' \
+    "TF_VAR_bots={\"a\":{$base}}" "$@" terraform -chdir="$vdir" console 2>&1 || true)
   if [[ "$want" == ok && "$out" == *"Error:"* ]] || [[ "$want" == fail && "$out" != *"Invalid value for"* ]]; then
     echo "ERROR: extra variable validation: expected $want for: $*" >&2; echo "$out" >&2; exit 1
   fi

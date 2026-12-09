@@ -174,16 +174,47 @@ variable "devin_credential" {
 }
 
 variable "discord_bot_tokens" {
-  description = "Discord bot token per bot, keyed by the same keys as var.bots."
+  description = "Discord bot token per Discord bot, keyed by the same keys as var.bots."
   type        = map(string)
   sensitive   = true
+  default     = {}
 
   validation {
     condition = alltrue([
-      for k in keys(var.bots) :
-      contains(keys(var.discord_bot_tokens), k) && lookup(var.discord_bot_tokens, k, "") != "" && lookup(var.discord_bot_tokens, k, "") != "REPLACE_ME"
+      for k, b in var.bots :
+      b.platform != "discord" || (contains(keys(var.discord_bot_tokens), k) && lookup(var.discord_bot_tokens, k, "") != "" && lookup(var.discord_bot_tokens, k, "") != "REPLACE_ME")
     ])
-    error_message = "discord_bot_tokens needs a real token (not empty or REPLACE_ME) for every key of var.bots."
+    error_message = "discord_bot_tokens needs a real token (not empty or REPLACE_ME) for every Discord key of var.bots."
+  }
+}
+
+variable "slack_bot_tokens" {
+  description = "Slack bot token (xoxb) per Slack bot, keyed by the same keys as var.bots."
+  type        = map(string)
+  sensitive   = true
+  default     = {}
+
+  validation {
+    condition = alltrue([
+      for k, b in var.bots :
+      b.platform != "slack" || (contains(keys(var.slack_bot_tokens), k) && lookup(var.slack_bot_tokens, k, "") != "" && lookup(var.slack_bot_tokens, k, "") != "REPLACE_ME")
+    ])
+    error_message = "slack_bot_tokens needs a real token (not empty or REPLACE_ME) for every Slack key of var.bots."
+  }
+}
+
+variable "slack_app_tokens" {
+  description = "Slack app-level Socket Mode token (xapp, connections:write) per Slack bot, keyed by the same keys as var.bots."
+  type        = map(string)
+  sensitive   = true
+  default     = {}
+
+  validation {
+    condition = alltrue([
+      for k, b in var.bots :
+      b.platform != "slack" || (contains(keys(var.slack_app_tokens), k) && lookup(var.slack_app_tokens, k, "") != "" && lookup(var.slack_app_tokens, k, "") != "REPLACE_ME")
+    ])
+    error_message = "slack_app_tokens needs a real token (not empty or REPLACE_ME) for every Slack key of var.bots."
   }
 }
 
@@ -197,6 +228,7 @@ variable "github_tokens" {
 variable "bots" {
   description = "Bots to deploy, keyed by a short name. Each entry gets its own service, secrets and EFS file system."
   type = map(object({
+    platform             = optional(string, "discord")
     repo_url             = string
     allowed_user_ids     = list(string)
     devin_model          = optional(string, "swe-2-1-high")
@@ -229,11 +261,19 @@ variable "bots" {
   }
 
   validation {
+    condition     = alltrue([for b in values(var.bots) : contains(["discord", "slack"], b.platform)])
+    error_message = "platform must be discord or slack."
+  }
+
+  validation {
     condition = alltrue([
       for b in values(var.bots) :
-      length(b.allowed_user_ids) > 0 && alltrue([for id in b.allowed_user_ids : can(regex("^[0-9]+$", id))])
+      length(b.allowed_user_ids) > 0 && alltrue([
+        for id in b.allowed_user_ids :
+        b.platform == "slack" ? can(regex("^[A-Za-z0-9_-]+$", id)) : can(regex("^[0-9]+$", id))
+      ])
     ])
-    error_message = "allowed_user_ids must be a non-empty list of numeric Discord user IDs."
+    error_message = "allowed_user_ids must be non-empty: numeric user IDs for Discord bots, Slack user IDs for Slack bots."
   }
 
   validation {

@@ -89,6 +89,20 @@ new_env bad_ids
 run_ep DISCORD_ALLOWED_USER_IDS=1,abc
 check "non-numeric user IDs rejected" test "$RC" -ne 0
 
+# Slack platform validation.
+new_env slack_valid
+run_ep BRIDGE_PLATFORM=slack DISCORD_BOT_TOKEN= DISCORD_ALLOWED_USER_IDS= SLACK_BOT_TOKEN=xoxb-fake SLACK_APP_TOKEN=xapp-fake SLACK_ALLOWED_USER_IDS=U123,U456
+check "slack valid run exits 0" test "$RC" -eq 0
+new_env slack_missing_app
+run_ep BRIDGE_PLATFORM=slack DISCORD_BOT_TOKEN= DISCORD_ALLOWED_USER_IDS= SLACK_BOT_TOKEN=xoxb-fake SLACK_APP_TOKEN= SLACK_ALLOWED_USER_IDS=U123
+check "missing SLACK_APP_TOKEN rejected and named" bash -c '[[ $1 -ne 0 && $2 == *SLACK_APP_TOKEN* ]]' _ "$RC" "$ERR"
+new_env slack_bad_users
+run_ep BRIDGE_PLATFORM=slack DISCORD_BOT_TOKEN= DISCORD_ALLOWED_USER_IDS= SLACK_BOT_TOKEN=xoxb-fake SLACK_APP_TOKEN=xapp-fake SLACK_ALLOWED_USER_IDS='U123,bad!'
+check "bad Slack user IDs rejected" test "$RC" -ne 0
+new_env bad_platform
+run_ep BRIDGE_PLATFORM=teams
+check "unknown BRIDGE_PLATFORM rejected" bash -c '[[ $1 -ne 0 && $2 == *BRIDGE_PLATFORM* ]]' _ "$RC" "$ERR"
+
 new_env bad_gh
 run_ep GITHUB_TOKEN=bad-token
 check "bad GITHUB_TOKEN rejected" test "$RC" -ne 0

@@ -1,21 +1,22 @@
 # AGENTS.md
 
-Template: a Python Discord bot and the Devin CLI in one linux/arm64 Docker image, run as an ECS Fargate service (public subnets without any inbound rule, outbound only; optional NAT gateway with private subnets) and deployed with Terraform.
-Each entry in `bots` (infra) is one Discord bot, one Fargate service and one EFS volume holding a clone of one repository.
+Template: a Python Discord or Slack bot and the Devin CLI in one linux/arm64 Docker image, run as an ECS Fargate service (public subnets without any inbound rule, outbound only; optional NAT gateway with private subnets) and deployed with Terraform.
+Each entry in `bots` (infra) is one messaging bot, one Fargate service and one EFS volume holding a clone of one repository.
 Read `README.md` for architecture, security and commands. This file is the exact bootstrap sequence.
 
 ## Prerequisites
 
 - terraform >= 1.10, aws CLI v2, docker with buildx (macOS: `colima start`), Python >= 3.11 (3.13 preferred) and Node.js >= 18 for `scripts/verify.sh`.
 - Session Manager plugin for the aws CLI (only for ECS Exec).
-- Values the USER supplies, never invented by the agent: AWS region (and an AWS profile name only if a named profile is used), a globally unique state bucket name, the repository URL (https) per bot, numeric Discord user IDs, one Discord bot token per bot, the Devin credential, optionally a GitHub token per bot. Optional `/power` control also needs a separate Discord control application: its application ID, public key, bot token for one registration call, and optional guild ID.
+- Values the USER supplies, never invented by the agent: AWS region (and an AWS profile name only if a named profile is used), a globally unique state bucket name, the repository URL (https) per bot, allowed user IDs, one token pair per bot for its platform, the Devin credential, optionally a GitHub token per bot. Discord user IDs are numeric; Slack user/channel/team IDs are opaque strings such as `U...`, `C...` and `T...`. Optional `/power` control also needs a separate Discord control application: its application ID, public key, bot token for one registration call, and optional guild ID.
 - Discord: an application with a bot, the Message Content intent enabled, the bot invited to the server with the scopes `bot` and `applications.commands` (the second one is needed for the `/mcp-add` slash command; see README, "Discord setup").
+- Slack: an app created from `slack-app-manifest.yaml`, installed in the workspace, with a bot token (`xoxb`) and an app-level Socket Mode token (`xapp`, `connections:write`); the bot invited to every channel it uses (see README, "Slack setup").
 - Devin credential: the value of `windsurf_api_key` in `~/.local/share/devin/credentials.toml`. The USER copies it. Agents must not open that file.
 
 ## Secrets rules
 
-- Never print, log, echo or commit a secret. Never paste secrets in Discord.
-- `devin_credential`, `discord_bot_tokens` and `github_tokens` go only into `infra/terraform.tfvars` (git-ignored) or the environment variables `TF_VAR_devin_credential`, `TF_VAR_discord_bot_tokens` (JSON map), `TF_VAR_github_tokens`.
+- Never print, log, echo or commit a secret. Never paste secrets in Discord or Slack.
+- `devin_credential`, `discord_bot_tokens`, `slack_bot_tokens`, `slack_app_tokens` and `github_tokens` go only into `infra/terraform.tfvars` (git-ignored) or the environment variables `TF_VAR_devin_credential`, `TF_VAR_discord_bot_tokens`, `TF_VAR_slack_bot_tokens`, `TF_VAR_slack_app_tokens` (JSON maps), `TF_VAR_github_tokens`.
 - The optional control application's Discord bot token is never put into Terraform files or AWS. `scripts/register-power-command.py` prompts for it, or reads `DISCORD_CONTROL_BOT_TOKEN` for the one registration call.
 - `*.tfvars`, `backend.hcl`, `.env*` and `*.tfstate*` are git-ignored. Only `*.example` files are committed.
 - Terraform state holds the secret values. The state bucket is private and encrypted; keep it that way.
@@ -46,7 +47,7 @@ AWS authentication: Terraform and the aws CLI use the standard AWS credential ch
 4. Configure infra.
    ```bash
    cp infra/terraform.tfvars.example infra/terraform.tfvars
-   # edit: aws_region, devin_credential, discord_bot_tokens, bots (see variable table); aws_profile only if used
+   # edit: aws_region, devin_credential, discord_bot_tokens or slack_bot_tokens+slack_app_tokens, bots (see variable table); aws_profile only if used
    # optional /power: enable_power_control, power_control_discord_public_key,
    # power_control_allowed_user_ids, power_control_allowed_guild_ids
    cp infra/backend.hcl.example infra/backend.hcl
@@ -72,7 +73,7 @@ AWS authentication: Terraform and the aws CLI use the standard AWS credential ch
    terraform -chdir=infra output -json log_group_names     # {"<bot>": "/ecs/devin-bridge-<bot>"}
    aws logs tail /ecs/devin-bridge-<bot> --follow
    ```
-   In a Discord channel mention the bot and enable the channel first: `@bot !enable`. Then `@bot !status` replies with model, session and busy state. In a DM no mention or enable is needed.
+   In a Discord or Slack channel mention the bot and enable the channel first: `@bot !enable`. Then `@bot !status` replies with model, session and busy state. In a DM no mention or enable is needed. Slack command answers arrive in a thread.
    Shell into the container (see "Connecting with SSM" below):
    ```bash
    TASK=$(aws ecs list-tasks --cluster "$CLUSTER" --service-name devin-bridge-<bot> \
@@ -85,8 +86,8 @@ AWS authentication: Terraform and the aws CLI use the standard AWS credential ch
    terraform -chdir=infra output -raw power_control_interactions_url
    python3 scripts/register-power-command.py <application-id> <guild-id>
    ```
-9. Add another bot: add a key to `bots` and the same key to `discord_bot_tokens` (and `github_tokens` if needed) in `infra/terraform.tfvars`, then `terraform -chdir=infra apply`. Each bot needs its own Discord application and token.
-10. Model: `bots.<key>.devin_model` (default `swe-2-1-high`) seeds the model on first start. After `!model <slug>` is used in Discord, the value saved on EFS (`/data/bridge/state.json`) wins over the Terraform value. To go back to the Terraform value, delete that file via ECS Exec and restart the service.
+9. Add another bot: add a key to `bots` and the same key to the token map for its platform (and `github_tokens` if needed) in `infra/terraform.tfvars`, then `terraform -chdir=infra apply`. Each bot needs its own platform application and token(s).
+10. Model: `bots.<key>.devin_model` (default `swe-2-1-high`) seeds the model on first start. After `!model <slug>` is used in Discord or Slack, the value saved on EFS (`/data/bridge/state.json`) wins over the Terraform value. To go back to the Terraform value, delete that file via ECS Exec and restart the service.
 11. Tear down, in this order:
     ```bash
     # a) remove images (the ECR repository has no force_delete)
@@ -104,7 +105,7 @@ AWS authentication: Terraform and the aws CLI use the standard AWS credential ch
 
 ## Connecting with SSM
 
-Operators reach the running container with ECS Exec, which uses AWS Systems Manager Session Manager. It needs the Session Manager plugin for the aws CLI and the IAM permission `ecs:ExecuteCommand` (plus `ecs:ListTasks` and `ecs:DescribeTasks`) for the operator. The task role already carries the `ssmmessages:*Channel` permissions. There is no SSH, no open port, no load balancer, no public IP and no inbound security group rule: neither the bridge nor the Devin CLI is reachable from the internet. The bot keeps an outbound websocket connection to the Discord gateway (it is not an inbound webhook and not HTTP polling).
+Operators reach the running container with ECS Exec, which uses AWS Systems Manager Session Manager. It needs the Session Manager plugin for the aws CLI and the IAM permission `ecs:ExecuteCommand` (plus `ecs:ListTasks` and `ecs:DescribeTasks`) for the operator. The task role already carries the `ssmmessages:*Channel` permissions. There is no SSH, no open port, no load balancer, no public IP and no inbound security group rule: neither the bridge nor the Devin CLI is reachable from the internet. The bot keeps an outbound websocket connection to the Discord gateway or Slack Socket Mode (it is not an inbound webhook and not HTTP polling).
 ```bash
 CLUSTER=$(terraform -chdir=infra output -raw cluster_name)
 TASK=$(aws ecs list-tasks --cluster "$CLUSTER" --service-name devin-bridge-<bot> --query 'taskArns[0]' --output text)
@@ -144,11 +145,13 @@ Infra (`infra/variables.tf`):
 | `power_control_allowed_guild_ids` | `[]` | Optional numeric guild ID hard limit for `/power` |
 | `secret_recovery_window_in_days` | `0` | Secrets Manager recovery window |
 | `devin_credential` | none, sensitive | `windsurf_api_key` value, shared by all bots |
-| `discord_bot_tokens` | none, sensitive | Map: bot key to Discord token |
+| `discord_bot_tokens` | `{}`, sensitive | Map: Discord bot key to Discord token |
+| `slack_bot_tokens` | `{}`, sensitive | Map: Slack bot key to Slack bot token (`xoxb`) |
+| `slack_app_tokens` | `{}`, sensitive | Map: Slack bot key to Slack app-level Socket Mode token (`xapp`) |
 | `github_tokens` | `{}`, sensitive | Optional map: bot key to GitHub token |
 | `bots` | none | Map of bots, see below |
 
-`bots.<key>` (key: 1-20 chars of `a-z0-9-`): `repo_url` (https, no `@`), `allowed_user_ids` (list of numeric strings, non-empty), `devin_model` (`swe-2-1-high`), `allowed_guild_ids` (`[]`), `allowed_channel_ids` (`[]`), `cpu` (`1024`), `memory` (`4096`), `task_role_managed_policy_arns` (`[]`, at most 10 IAM managed policy ARNs attached to the task role), `task_role_inline_policy_json` (`null`, JSON policy document added inline to the task role), `enable_shell_command` (`true`, enables the `!shell` Discord command; set `false` to disable it). The two task role settings extend what Devin can do in AWS; the default is nothing extra. See README, "IAM permissions of the agent".
+`bots.<key>` (key: 1-20 chars of `a-z0-9-`): `platform` (`discord`, or `slack`), `repo_url` (https, no `@`), `allowed_user_ids` (numeric strings for Discord, Slack IDs for Slack, non-empty), `devin_model` (`swe-2-1-high`), `allowed_guild_ids` (`[]`, Discord server IDs or Slack team IDs), `allowed_channel_ids` (`[]`), `cpu` (`1024`), `memory` (`4096`), `task_role_managed_policy_arns` (`[]`, at most 10 IAM managed policy ARNs attached to the task role), `task_role_inline_policy_json` (`null`, JSON policy document added inline to the task role), `enable_shell_command` (`true`, enables the `!shell` command; set `false` to disable it). The two task role settings extend what Devin can do in AWS; the default is nothing extra. See README, "IAM permissions of the agent".
 
 Infra outputs: `ecr_repository_url`, `cluster_name`, `service_names`, `log_group_names`, `task_role_arns`, `private_subnet_ids`, `nat_public_ip`, `power_control_interactions_url`, `power_control_log_group_name`. Bootstrap outputs: `state_bucket_name`, `state_bucket_arn`.
 
@@ -156,12 +159,13 @@ Container environment (set by Terraform, read by `docker/entrypoint.sh` and `bri
 
 | Env var | Required | Source |
 |---|---|---|
-| `DISCORD_BOT_TOKEN` | yes | Secrets Manager |
+| `DISCORD_BOT_TOKEN` or `SLACK_BOT_TOKEN` + `SLACK_APP_TOKEN` | yes, platform-dependent | Secrets Manager |
 | `DEVIN_CREDENTIAL` | yes | Secrets Manager |
 | `GITHUB_TOKEN` | no | Secrets Manager, only when a token is set. The entrypoint also exports it as `GH_TOKEN` for `gh` |
-| `DISCORD_ALLOWED_USER_IDS` | yes, comma-separated digits | task definition |
-| `DISCORD_ALLOWED_GUILD_IDS`, `DISCORD_ALLOWED_CHANNEL_IDS` | no, comma-separated digits | task definition |
-| `DISCORD_ALLOWED_BOT_IDS` | no, comma-separated digits, test-only hook for `scripts/e2e-discord.sh` | never set by Terraform |
+| `DISCORD_ALLOWED_USER_IDS` or `SLACK_ALLOWED_USER_IDS` | yes, platform-dependent | task definition |
+| `DISCORD_ALLOWED_GUILD_IDS`/`DISCORD_ALLOWED_CHANNEL_IDS` or `SLACK_ALLOWED_TEAM_IDS`/`SLACK_ALLOWED_CHANNEL_IDS` | no, platform-dependent | task definition |
+| `DISCORD_ALLOWED_BOT_IDS`, `SLACK_ALLOWED_BOT_IDS` | no, test-only hooks for the real E2E drivers | never set by Terraform |
+| `BRIDGE_PLATFORM` | yes, `discord` or `slack` | task definition |
 | `ENABLE_SHELL_COMMAND` | no, `true` or `false`, default `true` | task definition (`bots.<key>.enable_shell_command`) |
 | `SHELL_TIMEOUT_SECONDS`, `SHELL_MAX_OUTPUT_BYTES` | no, defaults `120` (1-3600) and `20000` (1-1000000) | bridge only, not set by Terraform |
 | `REPO_URL` | yes | task definition |
