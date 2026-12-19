@@ -57,7 +57,7 @@ def test_queued_prompt_uses_its_own_channel_session(make_handler, monkeypatch, a
         await t
         await h.wait_idle()
     run(scenario())
-    assert h.state.sessions == {100: "sess-1", 200: "sess-2"}
+    assert h.state.sessions == {"100": "sess-1", "200": "sess-2"}
 
 
 def test_queue_list_and_clear(make_handler, monkeypatch):

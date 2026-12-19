@@ -72,7 +72,7 @@ def test_enable_creates_a_new_empty_repository_for_the_channel(settings, make_ha
     assert "a new empty repository" in r.joined and "backend-api-100" in r.joined
     path = settings.channels_dir / "backend-api-100"
     assert (path / ".git").is_dir()
-    assert make_handler().state.repos == {100: "backend-api-100"}
+    assert make_handler().state.repos == {"100": "backend-api-100"}
 
 
 def test_each_channel_runs_devin_in_its_own_repository(settings, make_handler, cwd_log):
@@ -84,9 +84,9 @@ def test_each_channel_runs_devin_in_its_own_repository(settings, make_handler, c
     ask(h, "task b", 200)
     b = cwd_log()
     assert a != b
-    assert Path(a) == (settings.channels_dir / h.state.repos[100]).resolve()
-    assert Path(b) == (settings.channels_dir / h.state.repos[200]).resolve()
-    assert h.state.sessions == {100: "sess-1", 200: "sess-2"}
+    assert Path(a) == (settings.channels_dir / h.state.repos["100"]).resolve()
+    assert Path(b) == (settings.channels_dir / h.state.repos["200"]).resolve()
+    assert h.state.sessions == {"100": "sess-1", "200": "sess-2"}
 
 
 def test_direct_messages_use_the_default_repository(settings, make_handler, cwd_log):
@@ -98,15 +98,15 @@ def test_a_thread_uses_its_parent_channels_repository(settings, make_handler, cw
     h = make_handler()
     ask(h, "!enable", 100)
     ask(h, "in thread", 300, parent=100)
-    assert Path(cwd_log()) == (settings.channels_dir / h.state.repos[100]).resolve()
-    assert 300 not in h.state.repos and h.state.sessions == {300: "sess-1"}
+    assert Path(cwd_log()) == (settings.channels_dir / h.state.repos["100"]).resolve()
+    assert "300" not in h.state.repos and h.state.sessions == {"300": "sess-1"}
 
 
 def test_shell_runs_in_the_channel_repository(settings, make_handler):
     h = make_handler()
     ask(h, "!enable", 100)
     out = ask(h, "!shell pwd", 100).joined
-    assert Path(out) == (settings.channels_dir / h.state.repos[100]).resolve()
+    assert Path(out) == (settings.channels_dir / h.state.repos["100"]).resolve()
 
 
 def test_enable_with_url_clones(monkeypatch, settings, make_handler):
@@ -120,7 +120,7 @@ def test_enable_with_url_clones(monkeypatch, settings, make_handler):
     r = ask(h, "!enable https://github.com/o/r.git", 100)
     assert "Cloning" in r.texts[0] and "a clone" in r.texts[1]
     assert cloned[0][0] == "https://github.com/o/r.git"
-    assert 100 in h.state.enabled_channels
+    assert "100" in h.state.enabled_channels
 
 
 def test_enable_with_a_bad_url_or_failed_clone_does_not_enable(monkeypatch, make_handler):
@@ -145,7 +145,7 @@ def test_enable_url_on_a_channel_that_has_a_repository_does_not_clone(monkeypatc
 def test_disable_keeps_the_folder_and_enable_reuses_it(settings, make_handler):
     h = make_handler()
     ask(h, "!enable", 100)
-    path = settings.channels_dir / h.state.repos[100]
+    path = settings.channels_dir / h.state.repos["100"]
     (path / "work.txt").write_text("keep me")
     ask(h, "!disable", 100)
     assert (path / "work.txt").exists() and 100 not in h.state.enabled_channels
@@ -158,8 +158,8 @@ def test_a_channel_enabled_before_repositories_existed_gets_one_lazily(settings,
     settings.state_file.write_text('{"model": "swe-2-1-high", "enabled_channels": [100], "sessions": {}}')
     h = make_handler()
     ask(h, "do it", 100)
-    assert (settings.channels_dir / h.state.repos[100] / ".git").is_dir()
-    assert Path(cwd_log()) == (settings.channels_dir / h.state.repos[100]).resolve()
+    assert (settings.channels_dir / h.state.repos["100"] / ".git").is_dir()
+    assert Path(cwd_log()) == (settings.channels_dir / h.state.repos["100"]).resolve()
 
 
 def test_repo_command_describes_the_repository(make_handler):
@@ -182,7 +182,7 @@ def test_queued_prompt_runs_in_its_channel_repository(settings, make_handler, mo
         await t
         await h.wait_idle()
     asyncio.run(scenario())
-    assert Path(cwd_log()) == (settings.channels_dir / h.state.repos[200]).resolve()
+    assert Path(cwd_log()) == (settings.channels_dir / h.state.repos["200"]).resolve()
 
 
 # --- !git-clone ---
@@ -202,9 +202,9 @@ def test_git_clone_downloads_into_the_channel_folder_and_enables_it(monkeypatch,
     h = make_handler()
     out = ask(h, f"!git-clone {src}", 100).joined
     assert "Cloning" in out and "Cloned into" in out and "first" in out
-    path = settings.channels_dir / h.state.repos[100]
+    path = settings.channels_dir / h.state.repos["100"]
     assert (path / "README.md").read_text() == "project"
-    assert 100 in h.state.enabled_channels
+    assert "100" in h.state.enabled_channels
 
 
 def test_git_clone_replaces_the_empty_repository_from_enable_and_resets_the_session(monkeypatch, tmp_path, settings, make_handler):
@@ -212,10 +212,10 @@ def test_git_clone_replaces_the_empty_repository_from_enable_and_resets_the_sess
     src = _source_repo(tmp_path)
     h = make_handler()
     ask(h, "!enable", 100)
-    h.state.sessions[100] = "old-session"
+    h.state.sessions["100"] = "old-session"
     ask(h, f"!git-clone {src}", 100)
-    assert (settings.channels_dir / h.state.repos[100] / "README.md").exists()
-    assert 100 not in h.state.sessions
+    assert (settings.channels_dir / h.state.repos["100"] / "README.md").exists()
+    assert "100" not in h.state.sessions
 
 
 def test_git_clone_never_overwrites_a_channel_that_has_work(monkeypatch, tmp_path, settings, make_handler):
@@ -223,14 +223,14 @@ def test_git_clone_never_overwrites_a_channel_that_has_work(monkeypatch, tmp_pat
     src = _source_repo(tmp_path)
     h = make_handler()
     ask(h, "!enable", 100)
-    path = settings.channels_dir / h.state.repos[100]
+    path = settings.channels_dir / h.state.repos["100"]
     (path / "mine.txt").write_text("my work")
     out = ask(h, f"!git-clone {src}", 100).joined
     assert "already has a repository with work in it" in out
     assert (path / "mine.txt").read_text() == "my work"
     # a committed repository is protected too
     ask(h, "!enable", 200)
-    other = settings.channels_dir / h.state.repos[200]
+    other = settings.channels_dir / h.state.repos["200"]
     git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "x", cwd=other)
     assert "work in it" in ask(h, f"!git-clone {src}", 200).joined
 

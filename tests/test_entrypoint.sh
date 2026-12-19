@@ -33,7 +33,7 @@ run_ep() {
     GIT_CONFIG_GLOBAL="$HOME/.gitconfig" \
     DISCORD_BOT_TOKEN=fake_discord DEVIN_CREDENTIAL=fake_credential_value \
     DEVIN_RULES_TEMPLATE="${RULES_TEMPLATE:-$ROOT/docker/devin-agents.md}" \
-    DISCORD_ALLOWED_USER_IDS=1,2 REPO_URL=https://example.com/o/r.git \
+    ALLOWED_USER_IDS=1,2 REPO_URL=https://example.com/o/r.git \
     DEVIN_MODEL=swe-2-1-high "$@" "$ENTRYPOINT" "${EP_CMD:-python}" 2>"$TMP/err") || RC=$?
   ERR=$(cat "$TMP/err")
 }
@@ -41,14 +41,14 @@ run_ep() {
 mode_of() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 
 # Missing variables: each one is named.
-for var in DISCORD_BOT_TOKEN DEVIN_CREDENTIAL DISCORD_ALLOWED_USER_IDS REPO_URL DEVIN_MODEL; do
+for var in DISCORD_BOT_TOKEN DEVIN_CREDENTIAL ALLOWED_USER_IDS REPO_URL DEVIN_MODEL; do
   new_env "missing_$var"
   run_ep "$var="
   check "missing $var rejected and named" bash -c '[[ $1 -ne 0 && $2 == *"ERROR: missing required env var(s):"*"$3"* ]]' _ "$RC" "$ERR" "$var"
 done
 new_env missing_all
 OUT=$(env -i PATH="$TMP/bin:$PATH" "$ENTRYPOINT" python 2>&1) && RC=0 || RC=$?
-check "no env: exit 1 naming every var" bash -c '[[ $1 -eq 1 ]]; for v in DISCORD_BOT_TOKEN DEVIN_CREDENTIAL DISCORD_ALLOWED_USER_IDS REPO_URL DEVIN_MODEL DATA_DIR HOME; do [[ $2 == *"$v"* ]] || exit 1; done' _ "$RC" "$OUT"
+check "no env: exit 1 naming every var" bash -c '[[ $1 -eq 1 ]]; for v in DISCORD_BOT_TOKEN DEVIN_CREDENTIAL ALLOWED_USER_IDS REPO_URL DEVIN_MODEL DATA_DIR HOME; do [[ $2 == *"$v"* ]] || exit 1; done' _ "$RC" "$OUT"
 
 # Invalid input.
 new_env bad_url_http
@@ -86,8 +86,38 @@ mkdir -p "$DATA_DIR/inbox/leftover" && touch "$DATA_DIR/inbox/leftover/image-1.p
 run_ep
 check "stale inbox removed at start" test ! -e "$DATA_DIR/inbox/leftover"
 new_env bad_ids
-run_ep DISCORD_ALLOWED_USER_IDS=1,abc
-check "non-numeric user IDs rejected" test "$RC" -ne 0
+run_ep ALLOWED_USER_IDS=1,abc
+check "non-numeric Discord user IDs rejected" test "$RC" -ne 0
+
+new_env legacy_ids
+run_ep ALLOWED_USER_IDS= DISCORD_ALLOWED_USER_IDS=1,2
+check "legacy DISCORD_ALLOWED_USER_IDS still accepted" test "$RC" -eq 0
+
+new_env bad_platform
+run_ep BRIDGE_PLATFORM=teams
+check "unknown BRIDGE_PLATFORM rejected" test "$RC" -ne 0
+
+new_env slack_valid
+run_ep BRIDGE_PLATFORM=slack DISCORD_BOT_TOKEN= SLACK_BOT_TOKEN=xoxb-fake SLACK_APP_TOKEN=xapp-fake ALLOWED_USER_IDS=U1,U2
+check "valid Slack environment accepted without Discord token" test "$RC" -eq 0
+
+for var in SLACK_BOT_TOKEN SLACK_APP_TOKEN; do
+  new_env "slack_missing_$var"
+  run_ep BRIDGE_PLATFORM=slack DISCORD_BOT_TOKEN= SLACK_BOT_TOKEN=xoxb-fake SLACK_APP_TOKEN=xapp-fake ALLOWED_USER_IDS=U1,U2 "$var="
+  check "missing $var rejected and named" bash -c '[[ $1 -ne 0 && $2 == *"$3"* ]]' _ "$RC" "$ERR" "$var"
+done
+
+new_env slack_bad_bot_token
+run_ep BRIDGE_PLATFORM=slack DISCORD_BOT_TOKEN= SLACK_BOT_TOKEN=not-xoxb SLACK_APP_TOKEN=xapp-fake ALLOWED_USER_IDS=U1
+check "bad Slack bot token prefix rejected" test "$RC" -ne 0
+
+new_env slack_bad_app_token
+run_ep BRIDGE_PLATFORM=slack DISCORD_BOT_TOKEN= SLACK_BOT_TOKEN=xoxb-fake SLACK_APP_TOKEN=not-xapp ALLOWED_USER_IDS=U1
+check "bad Slack app token prefix rejected" test "$RC" -ne 0
+
+new_env slack_bad_ids
+run_ep BRIDGE_PLATFORM=slack DISCORD_BOT_TOKEN= SLACK_BOT_TOKEN=xoxb-fake SLACK_APP_TOKEN=xapp-fake ALLOWED_USER_IDS=1,2
+check "numeric user IDs rejected for Slack" test "$RC" -ne 0
 
 new_env bad_gh
 run_ep GITHUB_TOKEN=bad-token

@@ -50,7 +50,7 @@ if [[ $resume == 0 && -z "${FAKE_DEVIN_NO_SESSION:-}" && -n "${FAKE_DEVIN_SESSIO
   echo "sess-$((n + 1))" >> "$FAKE_DEVIN_SESSIONS"
 fi
 if [[ -n "${FAKE_DEVIN_OUTBOX_FILE:-}" ]]; then
-  printf 'data' > "${FAKE_DEVIN_OUTBOX_DIR}/${FAKE_DEVIN_OUTBOX_FILE}"
+  printf '%s' "${FAKE_DEVIN_OUTBOX_TEXT-data}" > "${FAKE_DEVIN_OUTBOX_DIR}/${FAKE_DEVIN_OUTBOX_FILE}"
 fi
 if [[ -n "${FAKE_DEVIN_SLEEP:-}" ]]; then sleep "$FAKE_DEVIN_SLEEP"; fi
 printf '%s' "${FAKE_DEVIN_OUTPUT-fake devin output}"
@@ -67,7 +67,7 @@ def fake_devin(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_DEVIN_LOG", str(tmp_path / "argv.log"))
     monkeypatch.setenv("FAKE_DEVIN_SESSIONS", str(tmp_path / "sessions.txt"))
     monkeypatch.setenv("FAKE_DEVIN_OUTBOX_DIR", str(tmp_path / "data" / "outbox"))
-    for name in ("FAKE_DEVIN_SLEEP", "FAKE_DEVIN_EXIT", "FAKE_DEVIN_OUTBOX_FILE", "FAKE_DEVIN_OUTPUT", "FAKE_MCP_OUTPUT", "FAKE_MCP_EXIT", "FAKE_DEVIN_NO_SESSION"):
+    for name in ("FAKE_DEVIN_SLEEP", "FAKE_DEVIN_EXIT", "FAKE_DEVIN_OUTBOX_FILE", "FAKE_DEVIN_OUTBOX_TEXT", "FAKE_DEVIN_OUTPUT", "FAKE_MCP_OUTPUT", "FAKE_MCP_EXIT", "FAKE_DEVIN_NO_SESSION"):
         monkeypatch.delenv(name, raising=False)
     return path
 
@@ -77,7 +77,7 @@ def settings(tmp_path, fake_devin):
     (tmp_path / "workdir").mkdir()
     return Settings(
         discord_token="not-a-real-token",
-        allowed_user_ids=frozenset({1}),
+        allowed_user_ids=frozenset({"1"}),
         allowed_guild_ids=frozenset(),
         allowed_channel_ids=frozenset(),
         allowed_bot_ids=frozenset(),
@@ -86,6 +86,7 @@ def settings(tmp_path, fake_devin):
         data_dir=tmp_path / "data",
         devin_bin=str(fake_devin),
         lock_file=str(tmp_path / "lock"),
+        enable_shell_command=True,
     )
 
 

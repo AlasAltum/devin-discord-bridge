@@ -54,6 +54,7 @@ for lock in bootstrap/.terraform.lock.hcl infra/.terraform.lock.hcl; do
   [[ ! -f "$lock" ]] || cp "$lock" "$tfcheck/$lock"
 done
 power_key=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef # gitleaks:allow
+slack_power_secret=abcdef0123456789abcdef0123456789 # gitleaks:allow
 for root in bootstrap infra; do
   echo "== terraform validate ($root)"
   terraform -chdir="$tfcheck/$root" init -backend=false -input=false >/dev/null
@@ -65,6 +66,20 @@ env TF_VAR_aws_region=eu-west-1 TF_VAR_devin_credential=x \
   'TF_VAR_bots={"a":{"repo_url":"https://github.com/o/r.git","allowed_user_ids":["1"]}}' \
   TF_VAR_enable_power_control=true TF_VAR_power_control_discord_public_key="$power_key" \
   'TF_VAR_power_control_allowed_user_ids=["1"]' 'TF_VAR_power_control_allowed_guild_ids=["2"]' \
+  TF_VAR_power_control_slack_signing_secret="$slack_power_secret" \
+  'TF_VAR_power_control_slack_allowed_user_ids=["U123"]' 'TF_VAR_power_control_slack_allowed_team_ids=["T123"]' \
+  terraform -chdir="$tfcheck/infra" validate
+echo "== terraform validate (infra, Slack-only power control)"
+env TF_VAR_aws_region=eu-west-1 TF_VAR_devin_credential=x \
+  'TF_VAR_slack_bot_tokens={"s":"xoxb-test"}' 'TF_VAR_slack_app_tokens={"s":"xapp-test"}' \
+  'TF_VAR_bots={"s":{"platform":"slack","repo_url":"https://github.com/o/r.git","allowed_user_ids":["U123"]}}' \
+  TF_VAR_enable_power_control=true TF_VAR_power_control_slack_signing_secret="$slack_power_secret" \
+  'TF_VAR_power_control_slack_allowed_user_ids=["U123"]' \
+  terraform -chdir="$tfcheck/infra" validate
+echo "== terraform validate (infra, Slack bot)"
+env TF_VAR_aws_region=eu-west-1 TF_VAR_devin_credential=x \
+  'TF_VAR_slack_bot_tokens={"s":"xoxb-test"}' 'TF_VAR_slack_app_tokens={"s":"xapp-test"}' \
+  'TF_VAR_bots={"s":{"platform":"slack","repo_url":"https://github.com/o/r.git","allowed_user_ids":["U123"],"allowed_guild_ids":["T123"],"allowed_channel_ids":["C123"]}}' \
   terraform -chdir="$tfcheck/infra" validate
 echo "== terraform variable validation (infra/variables.tf, no AWS calls)"
 vdir=$(mktemp -d)
@@ -72,7 +87,7 @@ cp infra/variables.tf "$vdir/"
 tf_var_check() { # tf_var_check <ok|fail> <bots json> [aws_profile]
   local want="$1" out
   local -a vars=(TF_VAR_aws_region=eu-west-1 TF_VAR_devin_credential=x
-    'TF_VAR_discord_bot_tokens={"a":"t"}' "TF_VAR_bots=$2")
+    'TF_VAR_discord_bot_tokens={"a":"t"}' 'TF_VAR_slack_bot_tokens={"s":"xoxb-t"}' 'TF_VAR_slack_app_tokens={"s":"xapp-t"}' "TF_VAR_bots=$2")
   if (($# >= 3)); then vars+=("TF_VAR_aws_profile=$3"); fi
   # A validation failure reports "Invalid value for variable", a type error "Invalid value for input variable".
   # terraform console exits 0 even when a variable validation fails, so read its output.
@@ -96,6 +111,13 @@ tf_var_check ok "{\"a\":{$base,\"enable_shell_command\":false}}"
 tf_var_check fail "{\"a\":{$base,\"enable_shell_command\":\"maybe\"}}"
 tf_var_check ok "{\"a\":{$base}}" "some-profile"
 tf_var_check fail "{\"a\":{$base}}" ""
+slackbase='"platform":"slack","repo_url":"https://github.com/o/r.git","allowed_user_ids":["U123"]'
+tf_var_check ok "{\"s\":{$slackbase}}"
+tf_var_check ok "{\"s\":{$slackbase,\"allowed_guild_ids\":[\"T123\"],\"allowed_channel_ids\":[\"C123\"]}}"
+tf_var_check fail "{\"s\":{\"platform\":\"teams\",\"repo_url\":\"https://github.com/o/r.git\",\"allowed_user_ids\":[\"U123\"]}}"
+tf_var_check fail "{\"s\":{\"platform\":\"slack\",\"repo_url\":\"https://github.com/o/r.git\",\"allowed_user_ids\":[\"123\"]}}"
+tf_var_check fail "{\"s\":{$slackbase,\"allowed_guild_ids\":[\"C123\"]}}"
+tf_var_check fail "{\"s\":{$slackbase,\"allowed_channel_ids\":[\"T123\"]}}"
 # A tfvars file cannot call jsonencode(); the documented heredoc form must pass the JSON validation.
 cat >"$vdir/heredoc.tfvars" <<'TFVARS'
 aws_region         = "eu-west-1"
@@ -133,6 +155,11 @@ extra_var_check ok TF_VAR_enable_power_control=true TF_VAR_power_control_discord
 extra_var_check fail TF_VAR_enable_power_control=true 'TF_VAR_power_control_allowed_user_ids=["1"]'
 extra_var_check fail TF_VAR_enable_power_control=true TF_VAR_power_control_discord_public_key="$power_key"
 extra_var_check fail TF_VAR_enable_power_control=true TF_VAR_power_control_discord_public_key=bad 'TF_VAR_power_control_allowed_user_ids=["1"]'
+extra_var_check ok TF_VAR_enable_power_control=true TF_VAR_power_control_slack_signing_secret="$slack_power_secret" 'TF_VAR_power_control_slack_allowed_user_ids=["U123"]' 'TF_VAR_power_control_slack_allowed_team_ids=["T123"]'
+extra_var_check fail TF_VAR_enable_power_control=true TF_VAR_power_control_slack_signing_secret="$slack_power_secret"
+extra_var_check fail TF_VAR_enable_power_control=true TF_VAR_power_control_slack_signing_secret=bad-secret 'TF_VAR_power_control_slack_allowed_user_ids=["U123"]'
+extra_var_check fail TF_VAR_enable_power_control=true TF_VAR_power_control_slack_signing_secret="$slack_power_secret" 'TF_VAR_power_control_slack_allowed_user_ids=["123"]'
+extra_var_check fail TF_VAR_enable_power_control=true TF_VAR_power_control_slack_signing_secret="$slack_power_secret" 'TF_VAR_power_control_slack_allowed_user_ids=["U123"]' 'TF_VAR_power_control_slack_allowed_team_ids=["C123"]'
 extra_var_check fail TF_VAR_power_control_allowed_guild_ids='["not-a-number"]'
 echo "== bash -n"
 bash -n scripts/*.sh docker/entrypoint.sh

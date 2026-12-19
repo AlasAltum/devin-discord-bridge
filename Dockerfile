@@ -1,11 +1,11 @@
-FROM python:3.13-slim-bookworm
+FROM python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git openssh-client curl ca-certificates jq ripgrep procps \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -m -u 1000 bridge
 
-# Tool versions are pinned and every download is checked with sha256sum before use.
+# Tool versions are pinned and third-party downloads are checked with sha256sum before use.
 # INSTALL_MCP_RUNTIMES=false builds a slim image without Node.js, pnpm and uv (gh stays).
 ARG INSTALL_MCP_RUNTIMES=true
 ARG NODE_VERSION=26.13.1
@@ -13,6 +13,8 @@ ARG PNPM_VERSION=12.23.0
 ARG PNPM_SHA256=dd03f7616625ff8f13d952f641f0864a2300d73d0a751a682737615bd9f9a7a2
 ARG UV_VERSION=0.13.10
 ARG GH_VERSION=2.106.0
+ARG DEVIN_VERSION=3000.17.20
+ARG DEVIN_SETUP_SHA256=7a6bb57383e27c13943b7c35bb5885dae0a8a335b1c5c88e63c94f27a7a1e25e
 RUN set -eu; \
     cd /tmp; \
     base="https://github.com/cli/cli/releases/download/v${GH_VERSION}"; \
@@ -59,7 +61,8 @@ ENV PATH="/data/home/.local/share/pnpm:/data/home/.local/bin:${PATH}"
 # The installer ends with an interactive `devin setup` that fails without a login
 # ("Login canceled"), so stdin is closed and a non-zero exit is tolerated only when
 # the binary exists and runs.
-RUN curl -fsSL -o /tmp/install-devin.sh https://cli.devin.ai/install.sh \
+RUN curl -fsSL --retry 3 -o /tmp/install-devin.sh "https://static.devin.ai/cli/${DEVIN_VERSION}/setup.sh" \
+    && echo "${DEVIN_SETUP_SHA256}  /tmp/install-devin.sh" | sha256sum -c - \
     && (HOME=/opt/devin-home bash /tmp/install-devin.sh </dev/null || echo "installer exited non-zero (devin setup needs a login); checking the binary") \
     && rm /tmp/install-devin.sh \
     && chmod -R a+rX /opt/devin-home \

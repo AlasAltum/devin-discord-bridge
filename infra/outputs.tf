@@ -34,7 +34,7 @@ output "nat_public_ip" {
 }
 
 output "power_control_interactions_url" {
-  description = "Interactions Endpoint URL of the separate Discord power-control application. Null when enable_power_control is false."
+  description = "Power-control callback URL for the Discord Interactions Endpoint URL or Slack /power Request URL. Null when enable_power_control is false."
   value       = length(module.power_control) > 0 ? module.power_control[0].interactions_endpoint_url : null
 }
 

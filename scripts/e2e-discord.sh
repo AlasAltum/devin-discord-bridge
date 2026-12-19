@@ -51,8 +51,8 @@ echo "== starting the bridge container"
 docker run -d --rm --init --name "$NAME" \
   -e DISCORD_BOT_TOKEN="$E2E_BRIDGE_TOKEN" \
   -e DEVIN_CREDENTIAL="$DEVIN_CREDENTIAL" \
-  -e DISCORD_ALLOWED_USER_IDS="$DRIVER_ID" \
-  -e DISCORD_ALLOWED_BOT_IDS="$DRIVER_ID" \
+  -e ALLOWED_USER_IDS="$DRIVER_ID" \
+  -e ALLOWED_BOT_IDS="$DRIVER_ID" \
   -e REPO_URL="$REPO_URL" \
   -e DEVIN_MODEL="$DEVIN_MODEL" \
   "$IMAGE" >/dev/null

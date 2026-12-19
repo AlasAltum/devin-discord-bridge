@@ -7,3 +7,14 @@ infra
 modules
 *.tfvars
 __pycache__
+.credentials
+.env
+.env.*
+*.tfstate
+*.tfstate.*
+backend.hcl
+*.pem
+*.key
+.DS_Store
+colima
+.pytest_cache

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
-URL = re.compile(r"^https?://\S+$", re.I)
+URL = re.compile(r"^https://\S+$", re.I)
 ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 HEADER_NAME = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -48,7 +48,7 @@ def _name(name: str, field: str = "name") -> str:
 
 def _url(url: str, field: str = "url") -> str:
     if len(url) > MAX_URL or not URL.match(url) or CONTROL.search(url):
-        raise McpInputError(f"{field}: must be an http:// or https:// URL without spaces (max {MAX_URL} characters).")
+        raise McpInputError(f"{field}: must be an https:// URL without spaces (max {MAX_URL} characters). Plaintext http:// MCP servers are not accepted.")
     return url
 
 
@@ -109,7 +109,9 @@ def parse_form(name: str, target: str, env_text: str, headers_text: str) -> Form
     name = _name(name.strip())
     target = target.strip()
     secrets: list[str] = []
-    if target.lower().startswith(("http://", "https://")):
+    if target.lower().startswith("http://"):
+        raise McpInputError("target: must be an https:// URL. Plaintext http:// MCP servers are not accepted.")
+    if target.lower().startswith("https://"):
         tail = [_url(target, "target")]
         try:
             parts = urlsplit(target)

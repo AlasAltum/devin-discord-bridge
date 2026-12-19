@@ -1,6 +1,7 @@
 # Copy to terraform.tfvars (ignored by git) and replace every REPLACE_ME.
-# Secrets can instead be passed as TF_VAR_devin_credential / TF_VAR_discord_bot_tokens
-# (JSON map) / TF_VAR_github_tokens environment variables.
+# Secrets can instead be passed as TF_VAR_devin_credential / TF_VAR_discord_bot_tokens /
+# TF_VAR_slack_bot_tokens / TF_VAR_slack_app_tokens / TF_VAR_github_tokens environment variables
+# (the token variables are JSON maps).
 
 aws_region  = "REPLACE_ME" # for example eu-west-1
 # Optional AWS CLI named profile. Leave it out when Terraform runs with an instance/CI
@@ -12,8 +13,8 @@ devin_credential = "REPLACE_ME"
 
 # Network: by default a new VPC with public subnets is created (no NAT gateway, tasks get a public
 # IPv4 address, there is no inbound rule). Set enable_nat_gateway = true for private subnets + NAT.
-# enable_nat_gateway = false To use an existing VPC instead
-# (nothing network-related is created), set:
+# enable_nat_gateway = false
+# To use an existing VPC instead (nothing network-related is created), set:
 # use_existing_vpc    = true
 # existing_vpc_id     = "vpc-REPLACE_ME"
 # existing_subnet_ids = ["subnet-REPLACE_ME"] # at most one per availability zone
@@ -31,34 +32,51 @@ devin_credential = "REPLACE_ME"
 # -----END PUBLIC KEY-----
 # EOT
 
-# One entry per key in `bots` below.
+# One entry per Discord key in `bots` below.
 discord_bot_tokens = {
   example = "REPLACE_ME"
 }
+
+# One entry per Slack key in `bots` below. The bot token is xoxb-...;
+# the app-level token is xapp-... and needs only connections:write.
+# slack_bot_tokens = {
+#   slackbot = "REPLACE_ME"
+# }
+# slack_app_tokens = {
+#   slackbot = "REPLACE_ME"
+# }
 
 # Optional: only for private repositories or pushing. Keys match `bots`.
 # github_tokens = {
 #   example = "REPLACE_ME"
 # }
 
-# Optional: /power on|off|status through a separate Discord control application,
-# API Gateway and Lambda. The public key is not a secret; the control bot token is
-# used only locally by scripts/register-power-command.py and is not stored by Terraform.
+# Optional: /power on|off|status through API Gateway and Lambda. Use a separate
+# Discord control application, a separate Slack ops application, or both. The Discord
+# public key is not a secret; the Discord control bot token is used only locally by
+# scripts/register-power-command.py and is not stored by Terraform.
 # enable_power_control              = true
 # power_control_discord_public_key  = "REPLACE_ME" # 64 hex characters, General Information -> Public Key
 # power_control_allowed_user_ids    = ["REPLACE_ME"] # numeric Discord user IDs allowed to use /power
 # power_control_allowed_guild_ids   = ["REPLACE_ME"] # optional hard limit; copy the server ID
+# The Slack signing secret is a secret. Terraform stores it in Secrets Manager for Lambda;
+# like the other secrets it is also present in Terraform state.
+# power_control_slack_signing_secret  = "REPLACE_ME" # Basic Information -> Signing Secret
+# power_control_slack_allowed_user_ids = ["UREPLACE_ME"] # Slack member IDs allowed to use /power
+# power_control_slack_allowed_team_ids = ["TREPLACE_ME"] # optional workspace hard limit
 
 bots = {
   example = {
+    # platform         = "discord" # default; use "slack" for a Slack bot
     repo_url         = "https://github.com/REPLACE_ME/REPLACE_ME.git"
-    allowed_user_ids = ["REPLACE_ME"] # numeric Discord user IDs
+    allowed_user_ids = ["REPLACE_ME"] # numeric Discord user IDs; Slack IDs start with U or W
     # devin_model         = "swe-2-1-high"
-    # allowed_guild_ids   = []
-    # allowed_channel_ids = []
+    # allowed_guild_ids   = [] # Discord server IDs; Slack workspace IDs start with T
+    # allowed_channel_ids = [] # Slack channel IDs start with C, D or G
     # cpu                 = 1024
     # memory              = 4096
-    # The !shell Discord command runs bash in the container. Set false to turn it off.
+    # The !shell chat command runs bash in the container and can access every injected secret.
+    # It is false by default; uncommenting this line is an explicit opt-in.
     # enable_shell_command = true
 
     # What Devin may do in AWS (task role). Default: nothing extra. See README,
@@ -71,4 +89,13 @@ bots = {
     #   {"Version":"2012-10-17","Statement":[{"Sid":"DenyTerraformState","Effect":"Deny","Action":"s3:*","Resource":["arn:aws:s3:::REPLACE_ME","arn:aws:s3:::REPLACE_ME/*"]}]}
     # EOT
   }
+
+  # Slack bot example. Create the Slack app as described in README.md, "Slack setup".
+  # slackbot = {
+  #   platform         = "slack"
+  #   repo_url         = "https://github.com/REPLACE_ME/REPLACE_ME.git"
+  #   allowed_user_ids = ["UREPLACE_ME"] # Slack user IDs start with U or W
+  #   allowed_guild_ids   = ["TREPLACE_ME"] # optional Slack workspace hard limit
+  #   allowed_channel_ids = ["CREPLACE_ME"] # optional channel hard limit
+  # }
 }

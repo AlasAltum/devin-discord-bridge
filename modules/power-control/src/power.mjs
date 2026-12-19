@@ -5,6 +5,10 @@ function availableBots(keys) {
   return keys.map((key) => `\`${key}\``).join(', ');
 }
 
+function hasService(services, key) {
+  return Object.hasOwn(services, key);
+}
+
 export function parsePowerCommand(interaction, services) {
   if (interaction?.data?.name !== 'power') {
     return { error: 'Unsupported command.' };
@@ -16,15 +20,18 @@ export function parsePowerCommand(interaction, services) {
     return { error: 'Usage: `/power on|off|status`.' };
   }
   const options = new Map((subcommand.options ?? []).map((option) => [option.name, option.value]));
+  return resolvePowerTargets(action, options.get('bot'), services);
+}
 
+function resolvePowerTargets(action, requested, services, missingText = 'Specify the `bot` option') {
   const keys = Object.keys(services).sort();
   if (keys.length === 0) {
     return { error: 'No ECS services are configured.' };
   }
 
-  const requestedBot = typeof options.get('bot') === 'string' ? options.get('bot').trim() : '';
+  const requestedBot = typeof requested === 'string' ? requested.trim() : '';
   if (requestedBot) {
-    if (!services[requestedBot]) {
+    if (!hasService(services, requestedBot)) {
       return { error: `Unknown bot. Available bots: ${availableBots(keys)}.` };
     }
     return { action, targets: [requestedBot] };
@@ -33,7 +40,26 @@ export function parsePowerCommand(interaction, services) {
   if (keys.length === 1 || action === 'status') {
     return { action, targets: keys };
   }
-  return { error: `More than one bot exists. Specify the \`bot\` option: ${availableBots(keys)}.` };
+  return { error: `More than one bot exists. ${missingText}: ${availableBots(keys)}.` };
+}
+
+export function parseSlackPowerCommand(command, services) {
+  if (command?.command !== '/power') {
+    return { error: 'Unsupported command.' };
+  }
+
+  const tokens = (command.text ?? '').trim().split(/\s+/).filter(Boolean);
+  if (tokens.length < 1 || tokens.length > 2) {
+    return { error: 'Usage: `/power on|off|status [bot]`.' };
+  }
+
+  const action = tokens[0].toLowerCase();
+  if (!ACTIONS.has(action)) {
+    return { error: 'Usage: `/power on|off|status [bot]`.' };
+  }
+
+  const requestedBot = tokens[1]?.startsWith('bot=') ? tokens[1].slice(4) : tokens[1];
+  return resolvePowerTargets(action, requestedBot, services, 'Specify the bot');
 }
 
 export function parsePowerComponent(interaction, services) {
@@ -43,14 +69,14 @@ export function parsePowerComponent(interaction, services) {
 
   if (data.custom_id === 'power:select' && data.component_type === 3) {
     const key = Array.isArray(data.values) ? data.values[0] : '';
-    if (!services[key]) return { error: `Unknown bot. Available bots: ${availableBots(keys)}.` };
+    if (!hasService(services, key)) return { error: `Unknown bot. Available bots: ${availableBots(keys)}.` };
     return { action: 'status', targets: [key], component: true };
   }
 
   const match = typeof data.custom_id === 'string' ? BUTTON_ID.exec(data.custom_id) : null;
   if (data.component_type !== 2 || !match) return { error: 'Unsupported component.' };
   const [, action, key] = match;
-  if (!services[key]) return { error: `Unknown bot. Available bots: ${availableBots(keys)}.` };
+  if (!hasService(services, key)) return { error: `Unknown bot. Available bots: ${availableBots(keys)}.` };
   return { action, targets: [key], component: true };
 }
 
@@ -87,7 +113,7 @@ function selectRow(keys) {
 
 export function powerComponents(services, targets) {
   const keys = Object.keys(services).sort();
-  if (targets.length === 1 && services[targets[0]]) return [buttonRow(targets[0])];
+  if (targets.length === 1 && hasService(services, targets[0])) return [buttonRow(targets[0])];
   if (keys.length > 1 && keys.length <= 25) return [selectRow(keys)];
   return [];
 }

@@ -10,8 +10,26 @@ fail() {
   exit 1
 }
 
+platform="${BRIDGE_PLATFORM:-discord}"
+case "$platform" in
+  discord|slack) ;;
+  *) fail "BRIDGE_PLATFORM must be discord or slack" ;;
+esac
+export BRIDGE_PLATFORM="$platform"
+
+# Current neutral variable names win; the DISCORD_* forms remain accepted for compatibility.
+if [[ -z "${ALLOWED_USER_IDS:-}" && -n "${DISCORD_ALLOWED_USER_IDS:-}" ]]; then
+  export ALLOWED_USER_IDS="$DISCORD_ALLOWED_USER_IDS"
+fi
+
 missing=()
-for name in DISCORD_BOT_TOKEN DEVIN_CREDENTIAL DISCORD_ALLOWED_USER_IDS REPO_URL DEVIN_MODEL DATA_DIR HOME; do
+required=(DEVIN_CREDENTIAL ALLOWED_USER_IDS REPO_URL DEVIN_MODEL DATA_DIR HOME)
+if [[ "$platform" == slack ]]; then
+  required+=(SLACK_BOT_TOKEN SLACK_APP_TOKEN)
+else
+  required+=(DISCORD_BOT_TOKEN)
+fi
+for name in "${required[@]}"; do
   if [[ -z "${!name:-}" ]]; then
     missing+=("$name")
   fi
@@ -21,8 +39,15 @@ if ((${#missing[@]} > 0)); then
   fail "missing required env var(s): ${list%, }"
 fi
 
-[[ "$DISCORD_ALLOWED_USER_IDS" =~ ^[0-9]+(,[0-9]+)*$ ]] \
-  || fail "DISCORD_ALLOWED_USER_IDS must be comma-separated numeric user IDs"
+if [[ "$platform" == slack ]]; then
+  [[ "$ALLOWED_USER_IDS" =~ ^[UW][A-Z0-9]+(,[UW][A-Z0-9]+)*$ ]] \
+    || fail "ALLOWED_USER_IDS must be comma-separated Slack user IDs starting with U or W"
+  [[ "$SLACK_BOT_TOKEN" == xoxb-* ]] || fail "SLACK_BOT_TOKEN must be a Slack bot token (xoxb-...)"
+  [[ "$SLACK_APP_TOKEN" == xapp-* ]] || fail "SLACK_APP_TOKEN must be a Slack app-level token (xapp-...)"
+else
+  [[ "$ALLOWED_USER_IDS" =~ ^[0-9]+(,[0-9]+)*$ ]] \
+    || fail "ALLOWED_USER_IDS must be comma-separated numeric Discord user IDs"
+fi
 [[ "$REPO_URL" == https://* ]] || fail "REPO_URL must start with https://"
 [[ "$REPO_URL" != *@* ]] || fail "REPO_URL must not contain embedded credentials (user@)"
 cred_re='^[A-Za-z0-9._~+/=$-]+$' # single quotes: $- would expand in the shell
@@ -48,7 +73,7 @@ if [[ "$new_hash" != "$old_hash" || ! -f "$cred_file" ]]; then
   )
 fi
 
-# Global Devin rules (AGENTS.md in the user config directory): how to send files back to Discord.
+# Global Devin rules (AGENTS.md in the user config directory): how to send files back to the chat.
 # Written at every start; the user's own rules go in AGENTS.local.md next to it.
 rules_template="${DEVIN_RULES_TEMPLATE:-/usr/local/share/devin-bridge/AGENTS.md}"
 [[ -f "$rules_template" ]] || fail "Devin rules template $rules_template is missing"

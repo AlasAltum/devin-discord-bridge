@@ -2,7 +2,7 @@ import asyncio
 
 import discord
 
-import bridge.__main__ as glue
+import bridge.discord_adapter as glue
 
 
 def test_modal_fields_within_discord_limits(make_handler):
@@ -112,13 +112,13 @@ def deliver(handler, message):
 def test_user_mention_reaches_the_bot(make_handler):
     h = make_handler()
     deliver(h, FakeMessage(f"<@{BOT_ID}> !enable", mentions=[BOT_ID]))
-    assert 100 in h.state.enabled_channels
+    assert "100" in h.state.enabled_channels
 
 
 def test_role_mention_of_the_bot_works_too(make_handler):
     h = make_handler()
     sent = deliver(h, FakeMessage(f"<@&{MY_ROLE}> !enable", role_mentions=[MY_ROLE]))
-    assert "listens in this channel" in sent[0] and 100 in h.state.enabled_channels
+    assert "listens in this channel" in sent[0] and "100" in h.state.enabled_channels
 
 
 def test_other_roles_and_users_are_not_the_bot(make_handler):

@@ -25,7 +25,7 @@ check() { # check "name" expected command-in-container
 }
 
 check "devin version" "" "devin version"
-check "import bridge, discord" "imported" "python -c 'import bridge, discord; print(\"imported\")'"
+check "import bridge, discord, slack" "imported" "python -c 'import bridge.slack_adapter, discord, slack_sdk, aiohttp; print(\"imported\")'"
 check "import bridge.__main__" "imported" "python -c 'import bridge.__main__; print(\"imported\")'"
 check "gh version" "gh version" "gh --version"
 if $NO_MCP; then
@@ -48,7 +48,7 @@ if [[ -z "${DEVIN_CREDENTIAL:-}" ]]; then
 fi
 
 out=$(docker run --rm --platform linux/arm64 \
-  -e DEVIN_CREDENTIAL -e DISCORD_BOT_TOKEN=dummy -e DISCORD_ALLOWED_USER_IDS=1 \
+  -e DEVIN_CREDENTIAL -e DISCORD_BOT_TOKEN=dummy -e ALLOWED_USER_IDS=1 \
   -e REPO_URL=https://github.com/octocat/Hello-World.git -e DEVIN_MODEL=swe-2-1-high \
   "$IMAGE" devin --model swe-2-1-high --permission-mode bypass \
   --respect-workspace-trust false -p 'Reply with the exact word: READY')

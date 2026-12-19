@@ -1,4 +1,4 @@
-"""Discord-free handling of image attachments sent to the bot.
+"""Platform-independent handling of image attachments sent to the bot.
 
 Files are validated by their content (magic bytes), never by the name or content type
 the sender claims, and saved under generated names, so a sender cannot choose a path.

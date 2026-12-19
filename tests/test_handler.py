@@ -142,8 +142,8 @@ def test_prompt_runs_devin_and_saves_the_channel_session(make_handler, argv_log)
     argv = argv_log()
     assert "-r" not in argv and argv[1] == "swe-2-1-high"
     assert "fix the bug" in argv[argv.index("-p") + 1]
-    assert h.state.sessions == {100: "sess-1"}
-    assert make_handler().state.sessions == {100: "sess-1"}
+    assert h.state.sessions == {"100": "sess-1"}
+    assert make_handler().state.sessions == {"100": "sess-1"}
     send(h, "again")
     argv = argv_log()
     assert argv[argv.index("-r") + 1] == "sess-1"
@@ -156,7 +156,7 @@ def test_new_resets_session(make_handler, argv_log):
     assert make_handler().state.sessions == {}
     send(h, "two")
     assert "-r" not in argv_log()
-    assert h.state.sessions == {100: "sess-2"}
+    assert h.state.sessions == {"100": "sess-2"}
 
 
 def test_failed_run_does_not_save_a_session(make_handler, monkeypatch):
@@ -237,6 +237,61 @@ def test_more_than_ten_files_go_in_follow_up_messages(make_handler, settings):
     asyncio.run(h._send(replies, "short", files))
     assert [len(f or []) for _, f in replies.items] == [10, 2]
     assert replies.texts == ["short", "(more files)"]
+
+def test_devin_output_masks_exact_container_secrets(make_handler, monkeypatch):
+    monkeypatch.setenv("DEVIN_CREDENTIAL", "devin-test-secret")
+    monkeypatch.setenv("GITHUB_TOKEN", "github-test-secret")
+    monkeypatch.setenv("FAKE_DEVIN_OUTPUT", "discord not-a-real-token devin devin-test-secret github github-test-secret")
+    out = send(make_handler(), "x")
+    assert out.texts == ["discord *** devin *** github ***"]
+    assert "not-a-real-token" not in out.all_text
+    assert "devin-test-secret" not in out.all_text
+    assert "github-test-secret" not in out.all_text
+
+
+def test_devin_error_output_masks_exact_container_secrets(make_handler, monkeypatch):
+    monkeypatch.setenv("DEVIN_CREDENTIAL", "devin-test-secret")
+    monkeypatch.setenv("FAKE_DEVIN_EXIT", "3")
+    # The fake writes only "fake stderr" to stderr; patch the runner for a secret-bearing failure.
+    from bridge.devin import RunResult
+
+    async def fake_run(*a, **k):
+        return RunResult(returncode=1, stderr="failed with devin-test-secret")
+
+    h = make_handler()
+    h.runner.run = fake_run
+    out = send(h, "x")
+    assert "devin-test-secret" not in out.all_text
+    assert "failed with ***" in out.all_text
+
+
+def test_outbox_file_masks_exact_container_secrets(make_handler, monkeypatch):
+    monkeypatch.setenv("DEVIN_CREDENTIAL", "devin-test-secret")
+    monkeypatch.setenv("FAKE_DEVIN_OUTBOX_FILE", "secret.txt")
+    monkeypatch.setenv("FAKE_DEVIN_OUTBOX_TEXT", "token=devin-test-secret")
+    out = send(make_handler(), "x")
+    assert out.file_texts["secret.txt"] == "token=***"
+    assert "devin-test-secret" not in out.all_text
+
+
+
+def test_output_masks_secrets_stored_in_the_mcp_config(make_handler, monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    config = home / ".config" / "devin" / "mcp_config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text('{"mcpServers":{"docs":{"env":{"API_KEY":"mcp-env-secret"},"headers":{"Authorization":"Bearer mcp-header-secret"},"url":"https://user:passsecret@example.com/mcp?key=url-secret"}}}')
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("FAKE_DEVIN_OUTPUT", "mcp-env-secret mcp-header-secret key=url-secret url-secret passsecret")
+    out = send(make_handler(), "x")
+    assert out.texts == ["*** *** *** *** ***"]
+
+def test_mcp_output_masks_exact_container_secrets(make_handler, monkeypatch):
+    monkeypatch.setenv("DEVIN_CREDENTIAL", "devin-test-secret")
+    monkeypatch.setenv("FAKE_MCP_OUTPUT", "configured with devin-test-secret")
+    out = send(make_handler(), "!mcp list")
+    assert "devin-test-secret" not in out.all_text
+    assert "configured with ***" in out.all_text
+
 def test_busy_reply_and_new_refused_while_busy(make_handler, monkeypatch):
     monkeypatch.setenv("FAKE_DEVIN_SLEEP", "1")
     h = make_handler()
@@ -256,7 +311,7 @@ def test_busy_reply_and_new_refused_while_busy(make_handler, monkeypatch):
     assert new.texts[0].startswith("BUSY:")
     assert "Busy: yes" in status.joined and "alice" in status.joined
     assert first.texts == ["fake devin output"]
-    assert h.state.sessions == {1: "sess-1"}  # `!new` did not reset it
+    assert h.state.sessions == {"1": "sess-1"}  # `!new` did not reset it
 
 
 def test_status_idle(make_handler, settings):

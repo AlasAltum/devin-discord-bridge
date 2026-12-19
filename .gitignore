@@ -15,3 +15,20 @@ backend.hcl
 colima/
 bootstrap/backend.tf
 .credentials
+# OS, editor and dependency artifacts
+.DS_Store
+.idea/
+.vscode/
+node_modules/
+
+# Local keys and crash output
+*.pem
+*.key
+crash.log
+crash.*.log
+
+# Terraform local overrides
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json

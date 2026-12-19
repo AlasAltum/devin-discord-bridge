@@ -1,6 +1,7 @@
-"""Discord-free message handling: access checks, `!` commands, Devin prompts."""
+"""Platform-independent message handling: access checks, `!` commands, Devin prompts."""
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -8,6 +9,7 @@ import shutil
 import time
 import uuid
 from collections import deque
+from urllib.parse import parse_qsl, urlsplit
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,13 +23,13 @@ from .text import command_rest, parse_command, scrub
 
 log = logging.getLogger("bridge.handler")
 
-INLINE_LIMIT = 2000  # Discord's limit for the text of one message
+INLINE_LIMIT = 2000  # Discord's message limit; kept for Slack too, so answers behave the same on both platforms
 MAX_MESSAGES = 5  # text pieces sent as separate messages before the rest goes into answer.md
-MAX_ATTACHMENTS = 10  # Discord's limit per message
+MAX_ATTACHMENTS = 10  # Discord's limit per message; Slack files are uploaded one by one
 MAX_QUEUE = 20
 SLUG = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
-HELP = """In a server channel, start your message with an @mention of the bot. In a direct message no mention is needed.
+HELP = """In a server or workspace channel, start your message with an @mention of the bot. In a direct message no mention is needed.
 Messages that are not commands are sent to Devin as a task. Each channel has its own Devin session.
 `!enable [repo-url]` listen in this channel with its own repository: a new empty one, or a clone of the https URL (the bot ignores channels until you do this)
 `!git-clone <url>` download a GitHub repository into this channel and work on it (enables the channel)
@@ -46,12 +48,12 @@ Messages that are not commands are sent to Devin as a task. Each channel has its
 `!queue <prompt>` run the prompt after the current task (also `!queue` to list and `!queue clear`)
 `!mcp list|get|add-http|add-stdio|remove|enable|disable` manage MCP servers (no secrets here)
 `/mcp-add` slash command: opens a private form to add an MCP server that needs secrets"""
-SECRET_ENV_NAMES = ("DISCORD_BOT_TOKEN", "DEVIN_CREDENTIAL", "GITHUB_TOKEN", "GH_TOKEN")
+SECRET_ENV_NAMES = ("DISCORD_BOT_TOKEN", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "DEVIN_CREDENTIAL", "GITHUB_TOKEN", "GH_TOKEN")
 ENV_DUMP = re.compile(r"(^|[\s;&|(])(env|printenv)(\s|$|[;&|)])|/proc/\S*/environ")
 SHELL_ENV_WARNING = (
     "Warning: dumping environment variables with !shell is not recommended. "
-    "Known secrets (Discord token, Devin credential, GitHub token) are masked as ***, "
-    "but other variables are shown as they are. Use !shell only in private channels."
+    "Exact values of known secrets (platform tokens, Devin credential, GitHub token) are masked as ***, "
+    "but encoding, splitting or transforming them defeats the mask. Use !shell only in private channels."
 )
 HELP_SHELL = "\n`!shell <command>` run a shell command in the workdir (independent of Devin)"
 
@@ -59,19 +61,19 @@ HELP_SHELL = "\n`!shell <command>` run a shell command in the workdir (independe
 @dataclass
 class Ctx:
     """Where a message came from."""
-    channel_id: int
-    parent_id: int | None = None
-    guild_id: int | None = None
+    channel_id: str
+    parent_id: str | None = None
+    guild_id: str | None = None
     name: str | None = None
 
 
 @dataclass
 class Queued:
-    author_id: int
+    author_id: str
     name: str
     prompt: str
     reply: object
-    channel_id: int
+    channel_id: str
     workdir: Path
     preview: str = ""
     inbox: Path | None = None
@@ -102,10 +104,22 @@ class Handler:
         self.shell = ShellRunner(settings)
         self._queue: deque[Queued] = deque()
         self._worker: asyncio.Task | None = None
-        self.presence = None  # optional async callable(busy: bool, queued: int), set by the Discord glue
+        self.presence = None  # optional async callable(busy: bool, queued: int), set by adapters that support presence
         runner.on_busy_change = self._refresh_presence
 
+    def _safe_reply(self, reply, extra_secrets=()):
+        """Reply wrapper masking exact container secret values before text reaches the channel."""
+        secrets = [*self._secret_values(), *extra_secrets]
+
+        async def safe(text: str, files=None):
+            await reply(scrub(text, secrets), files)
+
+        return safe
+
     def is_allowed(self, author_id, guild_id, channel_id) -> bool:
+        author_id = str(author_id)
+        guild_id = str(guild_id) if guild_id is not None else None
+        channel_id = str(channel_id)
         s = self.settings
         if author_id not in s.allowed_user_ids:
             log.info("ignored message from user %s (not allowed)", author_id)
@@ -119,11 +133,16 @@ class Handler:
                 return False
         return True
     async def handle(self, author_id, guild_id, channel_id, author_is_bot, display_name, text, reply, attachments=(), mentioned=False, parent_id=None, channel_name=None):
-        """One Discord message. `text` has the bot mention removed. Server channels need `mentioned`;
-        direct messages (no guild) do not. `parent_id` is the channel of a thread."""
+        """One chat message. `text` has the bot mention removed. Server channels need `mentioned`;
+        direct messages (no guild/workspace) do not. `parent_id` is the channel of a thread."""
+        author_id = str(author_id)
+        channel_id = str(channel_id)
+        parent_id = str(parent_id) if parent_id is not None else None
+        guild_id = str(guild_id) if guild_id is not None else None
+        reply = self._safe_reply(reply)
         if author_is_bot and author_id not in self.settings.allowed_bot_ids:
             return
-        if not self.is_allowed(author_id, guild_id, channel_id):
+        if not self.is_allowed(author_id, guild_id, parent_id or channel_id):
             return
         if guild_id is not None and not mentioned:
             return
@@ -138,7 +157,7 @@ class Handler:
                 await self._cmd_git_clone(command[1], reply, ctx)
             else:
                 log.info("message in channel %s, which is not enabled", channel_id)
-                await reply("This channel is not enabled. Send `@bot !enable` here to make the bot listen in it.")
+                await reply("This channel is not enabled. Mention the bot with `!enable` here to make it listen in this channel.")
             return
         if command is None:
             workdir = await self._workdir(ctx)
@@ -161,16 +180,41 @@ class Handler:
     async def _say(self, reply, text: str):
         await self._send(reply, text)
 
+    def _scrubbed_file(self, path: Path, scratch) -> Path:
+        """Return a copy of an outbound file with exact container secret values masked."""
+        data = path.read_bytes()
+        clean = data
+        for secret in self._secret_values():
+            if secret:
+                clean = clean.replace(secret.encode(), b"***")
+        if clean == data:
+            return path
+        folder = scratch()
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / path.name
+        target.write_bytes(clean)
+        return target
+
     async def _send(self, reply, text: str, files=()):
         """Send text and files. Text goes out as messages of at most 2000 characters, split at
         newlines when possible. After MAX_MESSAGES pieces the rest is attached as answer.md."""
-        files = list(files)
+        text = scrub(text, self._secret_values())
         folder = None
+
+        def scratch() -> Path:
+            nonlocal folder
+            if folder is None:
+                folder = self.settings.data_dir / "replies" / uuid.uuid4().hex
+                folder.mkdir(parents=True, exist_ok=True)
+            return folder / "files"
+
+        files = [self._scrubbed_file(path, scratch) for path in files]
         pieces, rest = _split(text, INLINE_LIMIT, MAX_MESSAGES)
         full = None
         if rest:
-            folder = self.settings.data_dir / "replies" / uuid.uuid4().hex
-            folder.mkdir(parents=True, exist_ok=True)
+            if folder is None:
+                folder = self.settings.data_dir / "replies" / uuid.uuid4().hex
+                folder.mkdir(parents=True, exist_ok=True)
             full = folder / "answer.md"
             full.write_text(rest)
         try:
@@ -192,7 +236,7 @@ class Handler:
         enabled = self.state.enabled_channels
         return channel_id in enabled or (parent_id is not None and parent_id in enabled)
 
-    def _owner(self, ctx: Ctx) -> int:
+    def _owner(self, ctx: Ctx) -> str:
         """The enabled channel whose repository this message uses (a thread uses its parent's)."""
         enabled = self.state.enabled_channels
         if ctx.channel_id in enabled or ctx.parent_id is None or ctx.parent_id not in enabled:
@@ -456,7 +500,8 @@ class Handler:
 
     async def _cmd_channels(self, args, reply):
         ids = sorted(self.state.enabled_channels)
-        await reply("Enabled channels: " + (", ".join(f"<#{i}>" for i in ids) if ids else "none. Use `@bot !enable` in a channel."))
+        refs = [f"<#{i.split(':', 1)[0]}>" for i in ids]
+        await reply("Enabled channels: " + (", ".join(refs) if ids else "none. Use `@bot !enable` in a channel."))
 
     async def _cmd_status(self, args, reply, ctx):
         channel_id = ctx.channel_id
@@ -517,10 +562,49 @@ class Handler:
             await reply(f"[exit code {result.returncode}]")
         if result.truncated:
             await reply(f"[output truncated at {s.shell_max_output} bytes]")
+    def _mcp_secret_values(self) -> list[str]:
+        """Secret values stored in Devin's user MCP config, or [] when it is unreadable."""
+        home = os.environ.get("HOME")
+        if not home:
+            return []
+        try:
+            data = json.loads((Path(home) / ".config" / "devin" / "mcp_config.json").read_text())
+        except (OSError, ValueError):
+            return []
+        values = []
+        servers = data.get("mcpServers", {}) if isinstance(data, dict) else {}
+        if not isinstance(servers, dict):
+            return []
+        for server in servers.values():
+            if not isinstance(server, dict):
+                continue
+            for field in ("env", "headers"):
+                mapping = server.get(field)
+                if isinstance(mapping, dict):
+                    for value in mapping.values():
+                        if not isinstance(value, str):
+                            continue
+                        values.append(value)
+                        if field == "headers" and len(value.split()) > 1:
+                            values.append(value.split()[-1])  # the credential part of `Scheme credential`
+            url = server.get("url")
+            if isinstance(url, str):
+                try:
+                    parts = urlsplit(url)
+                    if parts.query:
+                        values.append(parts.query)
+                        values.extend(v for _, v in parse_qsl(parts.query, keep_blank_values=True) if v)
+                    if parts.password:
+                        values.append(parts.password)
+                except ValueError:
+                    pass
+        return values
+
     def _secret_values(self) -> list[str]:
-        """Secrets of this container, masked in `!shell` output."""
+        """Secrets of this container, masked in text and file output."""
         values = [os.environ.get(n, "") for n in SECRET_ENV_NAMES]
-        return [*values, self.settings.discord_token]
+        all_values = [*values, *self.settings.token_values, *self._mcp_secret_values()]
+        return [v for v in all_values if len(v) >= 4]
     async def _cmd_mcp(self, rest, reply):
         try:
             argv = parse_text(rest)
@@ -534,6 +618,8 @@ class Handler:
             return
         await self._say(reply, out or "(no output)")
     async def mcp_add_form(self, author_id, guild_id, channel_id, name, target, env_text, headers_text, reply):
+        raw_reply = reply
+        reply = self._safe_reply(raw_reply)
         if not self.is_allowed(author_id, guild_id, channel_id):
             await reply("You are not allowed to use this bot.")
             return
@@ -542,6 +628,7 @@ class Handler:
         except McpInputError as e:
             await reply(str(e))
             return
+        reply = self._safe_reply(raw_reply, form.secrets)
         name = name.strip()
         log.info("mcp-add of server %s from user %s", name, author_id)
         try:

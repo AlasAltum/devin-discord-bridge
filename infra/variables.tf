@@ -145,13 +145,18 @@ variable "cloudfront_assets_signing_public_key_pem" {
 }
 
 variable "enable_power_control" {
-  description = "Deploy an API Gateway and Lambda endpoint for a separate Discord control application with /power on|off|status."
+  description = "Deploy an API Gateway and Lambda endpoint for separate Discord and/or Slack control applications with /power on|off|status."
   type        = bool
   default     = false
+
+  validation {
+    condition     = !var.enable_power_control || var.power_control_discord_public_key != null || var.power_control_slack_signing_secret != null
+    error_message = "enable_power_control requires power_control_discord_public_key, power_control_slack_signing_secret, or both."
+  }
 }
 
 variable "power_control_discord_public_key" {
-  description = "Hex-encoded Ed25519 public key of the separate Discord control application. Required when enable_power_control is true. This is a public key, not the bot token."
+  description = "Hex-encoded Ed25519 public key of the separate Discord control application. Null disables Discord power control. This is a public key, not the bot token."
   type        = string
   default     = null
 
@@ -159,15 +164,49 @@ variable "power_control_discord_public_key" {
     condition     = var.power_control_discord_public_key == null || can(regex("^[0-9a-fA-F]{64}$", var.power_control_discord_public_key))
     error_message = "power_control_discord_public_key must be the 64-character hex public key from the Discord application."
   }
+}
+
+variable "power_control_slack_signing_secret" {
+  description = "Slack signing secret of the separate ops application. Null disables Slack power control."
+  type        = string
+  sensitive   = true
+  default     = null
 
   validation {
-    condition     = !var.enable_power_control || var.power_control_discord_public_key != null
-    error_message = "power_control_discord_public_key is required when enable_power_control is true."
+    condition     = var.power_control_slack_signing_secret == null || can(regex("^[0-9a-fA-F]{16,128}$", var.power_control_slack_signing_secret))
+    error_message = "power_control_slack_signing_secret must be the hexadecimal signing secret from the Slack application."
+  }
+}
+
+variable "power_control_slack_allowed_user_ids" {
+  description = "Slack member IDs allowed to use /power. Required when power_control_slack_signing_secret is set. This is independent of bots.<key>.allowed_user_ids."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for id in var.power_control_slack_allowed_user_ids : can(regex("^[UW][A-Z0-9]+$", id))])
+    error_message = "power_control_slack_allowed_user_ids must contain Slack member IDs beginning with U or W."
+  }
+
+  validation {
+    condition     = !var.enable_power_control || var.power_control_slack_signing_secret == null || length(var.power_control_slack_allowed_user_ids) > 0
+    error_message = "power_control_slack_allowed_user_ids must be non-empty when power_control_slack_signing_secret is set."
+  }
+}
+
+variable "power_control_slack_allowed_team_ids" {
+  description = "Optional hard limit of Slack team IDs where /power may be used. Empty allows every workspace for an allowed member."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for id in var.power_control_slack_allowed_team_ids : can(regex("^T[A-Z0-9]+$", id))])
+    error_message = "power_control_slack_allowed_team_ids must contain Slack team IDs beginning with T."
   }
 }
 
 variable "power_control_allowed_user_ids" {
-  description = "Discord user IDs allowed to use /power. Required when enable_power_control is true. This is independent of bots.<key>.allowed_user_ids."
+  description = "Discord user IDs allowed to use /power. Required when power_control_discord_public_key is set. This is independent of bots.<key>.allowed_user_ids."
   type        = list(string)
   default     = []
 
@@ -177,8 +216,8 @@ variable "power_control_allowed_user_ids" {
   }
 
   validation {
-    condition     = !var.enable_power_control || length(var.power_control_allowed_user_ids) > 0
-    error_message = "power_control_allowed_user_ids must be non-empty when enable_power_control is true."
+    condition     = !var.enable_power_control || var.power_control_discord_public_key == null || length(var.power_control_allowed_user_ids) > 0
+    error_message = "power_control_allowed_user_ids must be non-empty when power_control_discord_public_key is set."
   }
 }
 
@@ -214,13 +253,48 @@ variable "discord_bot_tokens" {
   description = "Discord bot token per bot, keyed by the same keys as var.bots."
   type        = map(string)
   sensitive   = true
+  default     = {}
 
   validation {
     condition = alltrue([
-      for k in keys(var.bots) :
-      contains(keys(var.discord_bot_tokens), k) && lookup(var.discord_bot_tokens, k, "") != "" && lookup(var.discord_bot_tokens, k, "") != "REPLACE_ME"
+      for k, b in var.bots :
+      b.platform != "discord" || (
+        contains(keys(var.discord_bot_tokens), k) &&
+        lookup(var.discord_bot_tokens, k, "") != "" &&
+        lookup(var.discord_bot_tokens, k, "") != "REPLACE_ME"
+      )
     ])
-    error_message = "discord_bot_tokens needs a real token (not empty or REPLACE_ME) for every key of var.bots."
+    error_message = "discord_bot_tokens needs a real token (not empty or REPLACE_ME) for every Discord key of var.bots."
+  }
+}
+
+variable "slack_bot_tokens" {
+  description = "Slack bot token (xoxb-...) per Slack bot, keyed by the same keys as var.bots."
+  type        = map(string)
+  sensitive   = true
+  default     = {}
+
+  validation {
+    condition = alltrue([
+      for k, b in var.bots :
+      b.platform != "slack" || startswith(lookup(var.slack_bot_tokens, k, ""), "xoxb-")
+    ])
+    error_message = "slack_bot_tokens needs an xoxb- token for every Slack key of var.bots."
+  }
+}
+
+variable "slack_app_tokens" {
+  description = "Slack app-level token (xapp-...) with connections:write per Slack bot, keyed by the same keys as var.bots."
+  type        = map(string)
+  sensitive   = true
+  default     = {}
+
+  validation {
+    condition = alltrue([
+      for k, b in var.bots :
+      b.platform != "slack" || startswith(lookup(var.slack_app_tokens, k, ""), "xapp-")
+    ])
+    error_message = "slack_app_tokens needs an xapp- token for every Slack key of var.bots."
   }
 }
 
@@ -234,6 +308,7 @@ variable "github_tokens" {
 variable "bots" {
   description = "Bots to deploy, keyed by a short name. Each entry gets its own service, secrets and EFS file system."
   type = map(object({
+    platform             = optional(string, "discord")
     repo_url             = string
     allowed_user_ids     = list(string)
     devin_model          = optional(string, "swe-2-1-high")
@@ -241,7 +316,7 @@ variable "bots" {
     allowed_channel_ids  = optional(list(string), [])
     cpu                  = optional(number, 1024)
     memory               = optional(number, 4096)
-    enable_shell_command = optional(bool, true)
+    enable_shell_command = optional(bool, false)
 
     task_role_managed_policy_arns = optional(list(string), [])
     task_role_inline_policy_json  = optional(string)
@@ -266,11 +341,41 @@ variable "bots" {
   }
 
   validation {
+    condition     = alltrue([for b in values(var.bots) : contains(["discord", "slack"], b.platform)])
+    error_message = "platform must be discord or slack."
+  }
+
+  validation {
     condition = alltrue([
       for b in values(var.bots) :
-      length(b.allowed_user_ids) > 0 && alltrue([for id in b.allowed_user_ids : can(regex("^[0-9]+$", id))])
+      length(b.allowed_user_ids) > 0 && alltrue([
+        for id in b.allowed_user_ids :
+        can(regex(b.platform == "slack" ? "^[UW][A-Z0-9]+$" : "^[0-9]+$", id))
+      ])
     ])
-    error_message = "allowed_user_ids must be a non-empty list of numeric Discord user IDs."
+    error_message = "allowed_user_ids must be a non-empty list of numeric Discord user IDs or Slack user IDs starting with U or W."
+  }
+
+  validation {
+    condition = alltrue([
+      for b in values(var.bots) :
+      alltrue([
+        for id in b.allowed_guild_ids :
+        can(regex(b.platform == "slack" ? "^T[A-Z0-9]+$" : "^[0-9]+$", id))
+      ])
+    ])
+    error_message = "allowed_guild_ids must be numeric Discord server IDs or Slack workspace IDs starting with T."
+  }
+
+  validation {
+    condition = alltrue([
+      for b in values(var.bots) :
+      alltrue([
+        for id in b.allowed_channel_ids :
+        can(regex(b.platform == "slack" ? "^[CDG][A-Z0-9]+$" : "^[0-9]+$", id))
+      ])
+    ])
+    error_message = "allowed_channel_ids must be numeric Discord channel IDs or Slack channel IDs starting with C, D or G."
   }
 
   validation {

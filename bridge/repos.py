@@ -1,4 +1,4 @@
-"""Discord-free git helpers: one repository per channel, created empty or cloned from an https URL."""
+"""Platform-independent git helpers: one repository per channel, created empty or cloned from an https URL."""
 import asyncio
 import logging
 import os
@@ -25,7 +25,7 @@ def validate_url(url: str) -> str:
     return url
 
 
-def folder_name(channel_name: str | None, channel_id: int) -> str:
+def folder_name(channel_name: str | None, channel_id: str) -> str:
     slug = SLUG_UNSAFE.sub("-", (channel_name or "").lower()).strip("-")[:30] or "channel"
     return f"{slug}-{channel_id}"
 

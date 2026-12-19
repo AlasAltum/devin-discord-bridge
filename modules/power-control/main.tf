@@ -1,6 +1,21 @@
 locals {
-  service_arns = [for service in values(var.services) : service.arn]
-  service_env  = { for key, service in var.services : key => { name = service.name } }
+  service_arns             = [for service in values(var.services) : service.arn]
+  service_env              = { for key, service in var.services : key => { name = service.name } }
+  has_slack_signing_secret = nonsensitive(var.slack_signing_secret != null)
+}
+
+resource "aws_secretsmanager_secret" "slack_signing" {
+  count = local.has_slack_signing_secret ? 1 : 0
+
+  name                    = "${var.name}-slack-signing"
+  recovery_window_in_days = var.secret_recovery_window_in_days
+}
+
+resource "aws_secretsmanager_secret_version" "slack_signing" {
+  count = local.has_slack_signing_secret ? 1 : 0
+
+  secret_id     = aws_secretsmanager_secret.slack_signing[0].id
+  secret_string = var.slack_signing_secret
 }
 
 data "archive_file" "lambda" {
@@ -48,6 +63,16 @@ data "aws_iam_policy_document" "lambda" {
     actions   = ["lambda:InvokeFunction"]
     resources = [aws_lambda_function.this.arn]
   }
+
+  dynamic "statement" {
+    for_each = local.has_slack_signing_secret ? [1] : []
+
+    content {
+      sid       = "ReadSlackSigningSecret"
+      actions   = ["secretsmanager:GetSecretValue"]
+      resources = [aws_secretsmanager_secret.slack_signing[0].arn]
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "lambda" {
@@ -69,11 +94,14 @@ resource "aws_lambda_function" "this" {
 
   environment {
     variables = {
-      DISCORD_PUBLIC_KEY = var.discord_public_key
-      ALLOWED_USER_IDS   = join(",", var.allowed_user_ids)
-      ALLOWED_GUILD_IDS  = join(",", var.allowed_guild_ids)
-      ECS_CLUSTER        = var.cluster_arn
-      SERVICES_JSON      = jsonencode(local.service_env)
+      DISCORD_PUBLIC_KEY       = var.discord_public_key != null ? var.discord_public_key : ""
+      ALLOWED_USER_IDS         = join(",", var.allowed_user_ids)
+      ALLOWED_GUILD_IDS        = join(",", var.allowed_guild_ids)
+      SLACK_SIGNING_SECRET_ARN = local.has_slack_signing_secret ? aws_secretsmanager_secret.slack_signing[0].arn : ""
+      SLACK_ALLOWED_USER_IDS   = join(",", var.slack_allowed_user_ids)
+      SLACK_ALLOWED_TEAM_IDS   = join(",", var.slack_allowed_team_ids)
+      ECS_CLUSTER              = var.cluster_arn
+      SERVICES_JSON            = jsonencode(local.service_env)
     }
   }
 }

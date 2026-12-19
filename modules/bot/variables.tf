@@ -30,7 +30,7 @@ variable "image" {
 }
 
 variable "desired_count" {
-  description = "Number of tasks. Keep at 1: two tasks would open two Discord gateway connections."
+  description = "Number of tasks. Keep at 1: two tasks would open two chat gateway connections."
   type        = number
 }
 
@@ -50,29 +50,55 @@ variable "repo_url" {
 }
 
 variable "devin_model" {
-  description = "Initial Devin model slug (DEVIN_MODEL). Changed later with !model in Discord."
+  description = "Initial Devin model slug (DEVIN_MODEL). Changed later with !model in chat."
   type        = string
 }
 
 variable "allowed_user_ids" {
-  description = "Discord user IDs allowed to use the bot."
+  description = "Platform user IDs allowed to use the bot (numeric Discord IDs or uppercase Slack IDs)."
   type        = list(string)
 }
 
 variable "allowed_guild_ids" {
-  description = "Discord server IDs the bot answers in. Empty means no restriction."
+  description = "Discord server IDs or Slack workspace IDs the bot answers in. Empty means no restriction."
   type        = list(string)
 }
 
 variable "allowed_channel_ids" {
-  description = "Discord channel IDs the bot answers in. Empty means no restriction."
+  description = "Channel IDs the bot answers in. Empty means no restriction."
   type        = list(string)
 }
 
+variable "platform" {
+  description = "Chat platform: discord or slack."
+  type        = string
+  default     = "discord"
+
+  validation {
+    condition     = contains(["discord", "slack"], var.platform)
+    error_message = "platform must be discord or slack."
+  }
+}
+
 variable "discord_bot_token" {
-  description = "Discord bot token."
+  description = "Discord bot token. Required when platform is discord."
   type        = string
   sensitive   = true
+  default     = ""
+}
+
+variable "slack_bot_token" {
+  description = "Slack bot token (xoxb-...). Required when platform is slack."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "slack_app_token" {
+  description = "Slack app-level token (xapp-...) with connections:write. Required when platform is slack."
+  type        = string
+  sensitive   = true
+  default     = ""
 }
 
 variable "github_token" {
@@ -104,7 +130,7 @@ variable "task_role_managed_policy_arns" {
 }
 
 variable "enable_shell_command" {
-  description = "Enable the !shell Discord command (becomes ENABLE_SHELL_COMMAND)."
+  description = "Enable the !shell chat command (becomes ENABLE_SHELL_COMMAND)."
   type        = bool
 }
 

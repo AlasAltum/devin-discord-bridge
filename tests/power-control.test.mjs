@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import test from 'node:test';
 
 import { verifyDiscordRequest } from '../modules/power-control/src/discord.mjs';
+import { postSlackResponseUrl, verifySlackRequest } from '../modules/power-control/src/slack.mjs';
 import { handleEvent, loadConfig, performPowerTask } from '../modules/power-control/src/index.mjs';
 import { signedLambdaInvokeRequest } from '../modules/power-control/src/lambda-invoke.mjs';
 
@@ -95,6 +96,47 @@ function componentInteraction(customId, componentType = 2, values = []) {
   };
 }
 
+const SLACK_SIGNING_SECRET = 'test-slack-signing-secret';
+const SLACK_SECRET_ARN = 'arn:aws:secretsmanager:us-east-1:123456789012:secret:power-slack';
+
+function slackSignature(body, timestamp = TIMESTAMP) {
+  const signed = Buffer.concat([Buffer.from(`v0:${timestamp}:`, 'utf8'), Buffer.from(body, 'utf8')]);
+  return `v0=${crypto.createHmac('sha256', SLACK_SIGNING_SECRET).update(signed).digest('hex')}`;
+}
+
+function slackCommandFields(text = 'status', userId = 'U123', teamId = 'T123') {
+  return {
+    command: '/power',
+    text,
+    user_id: userId,
+    team_id: teamId,
+    response_url: 'https://hooks.slack.test/commands/response',
+  };
+}
+
+function signedSlackEvent(fields, timestamp = TIMESTAMP) {
+  const body = new URLSearchParams(fields).toString();
+  return {
+    headers: {
+      'x-slack-signature': slackSignature(body, timestamp),
+      'x-slack-request-timestamp': timestamp,
+    },
+    body,
+    isBase64Encoded: false,
+  };
+}
+
+function makeSlackConfig(services = { main: { name: 'devin-bridge-main' } }, includeSecret = true) {
+  return {
+    ...makeConfig(services),
+    slack: {
+      ...(includeSecret ? { signingSecret: SLACK_SIGNING_SECRET } : { signingSecretArn: SLACK_SECRET_ARN }),
+      allowedUsers: new Set(['U123']),
+      allowedTeams: new Set(['T123']),
+    },
+  };
+}
+
 async function invoke(interaction, config = makeConfig(), operations = fakeOperations()) {
   const body = JSON.stringify(interaction);
   const response = await handleEvent(signedEvent(body), config, operations, NOW_MS);
@@ -174,6 +216,14 @@ test('/power on with several bots requires an explicit bot option', async () => 
   assert.deepEqual(operations.calls, []);
 });
 
+
+test('prototype property names are rejected as unknown bots without AWS calls', async () => {
+  const operations = fakeOperations();
+  const { payload } = await invoke(powerInteraction('off', 'constructor'), makeConfig(), operations);
+  assert.match(payload.data.content, /Unknown bot/);
+  assert.deepEqual(operations.calls, []);
+});
+
 test('/power status for one bot includes on, off and refresh buttons', async () => {
   const { payload } = await invoke(powerInteraction('status'));
   assert.equal(payload.type, 4);
@@ -225,6 +275,7 @@ test('clicking turn off updates ECS and edits the component message', async () =
 test('unknown components and unknown bots do not call AWS', async () => {
   for (const interaction of [
     componentInteraction('power:off:missing'),
+    componentInteraction('power:off:constructor'),
     componentInteraction('unrelated'),
     componentInteraction('power:select', 3, ['missing']),
   ]) {
@@ -246,7 +297,7 @@ test('a valid slash command defers and schedules the power task', async () => {
   const payload = JSON.parse(response.body);
   assert.equal(payload.type, 5);
   assert.equal(payload.data.flags, 64);
-  assert.deepEqual(scheduled, interaction);
+  assert.deepEqual(scheduled, { interaction });
   assert.deepEqual(operations.calls, []);
 });
 
@@ -260,7 +311,7 @@ test('a valid component interaction defers the message update and schedules the 
   });
   const payload = JSON.parse(response.body);
   assert.equal(payload.type, 6);
-  assert.deepEqual(scheduled, interaction);
+  assert.deepEqual(scheduled, { interaction });
   assert.deepEqual(operations.calls, []);
 });
 
@@ -304,6 +355,154 @@ test('an async power task reports AWS failure in the original interaction respon
   assert.equal(edits.length, 1);
   assert.match(edits[0].content, /AWS operation failed/);
   assert.equal(edits[0].components[0].components.length, 3);
+});
+
+test('verifies a valid Slack HMAC signature over the timestamp and exact raw body', () => {
+  const fields = slackCommandFields('status');
+  const event = signedSlackEvent(fields);
+  const result = verifySlackRequest(event, SLACK_SIGNING_SECRET, NOW_MS);
+  assert.equal(result.ok, true);
+  assert.equal(result.body.toString('utf8'), event.body);
+});
+
+test('rejects a changed Slack body, a bad signature and a stale timestamp', () => {
+  const fields = slackCommandFields('status');
+  const signed = signedSlackEvent(fields);
+  assert.equal(verifySlackRequest({ ...signed, body: `${signed.body}&x=1` }, SLACK_SIGNING_SECRET, NOW_MS).ok, false);
+  assert.equal(verifySlackRequest({ ...signed, headers: { ...signed.headers, 'x-slack-signature': `v0=${'0'.repeat(64)}` } }, SLACK_SIGNING_SECRET, NOW_MS).ok, false);
+  assert.equal(verifySlackRequest(signedSlackEvent(fields, '1699990000'), SLACK_SIGNING_SECRET, NOW_MS).ok, false);
+});
+
+test('a signed Slack power command reads the signing secret, defers and schedules the task', async () => {
+  const operations = fakeOperations();
+  const fields = slackCommandFields('status');
+  let scheduled;
+  const secretReads = [];
+  const response = await handleEvent(
+    signedSlackEvent(fields),
+    makeSlackConfig(undefined, false),
+    operations,
+    NOW_MS,
+    async (value) => { scheduled = value; },
+    async (secretArn) => {
+      secretReads.push(secretArn);
+      return SLACK_SIGNING_SECRET;
+    },
+  );
+  assert.deepEqual(secretReads, [SLACK_SECRET_ARN]);
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body, '');
+  assert.deepEqual(scheduled, { slackCommand: fields });
+  assert.deepEqual(operations.calls, []);
+});
+
+test('a signed Slack power command rejects users and teams outside the allow-lists without AWS calls', async () => {
+  for (const fields of [
+    slackCommandFields('status', 'U999', 'T123'),
+    slackCommandFields('status', 'U123', 'T999'),
+  ]) {
+    const operations = fakeOperations();
+    const response = await handleEvent(signedSlackEvent(fields), makeSlackConfig(), operations, NOW_MS);
+    const payload = JSON.parse(response.body);
+    assert.equal(payload.text, 'You are not allowed to use this command.');
+    assert.deepEqual(operations.calls, []);
+  }
+});
+
+test('an async Slack power task updates ECS and posts the delayed slash response', async () => {
+  const operations = fakeOperations();
+  const posts = [];
+  const fields = slackCommandFields('off main');
+  await performPowerTask(
+    { slackCommand: fields },
+    makeSlackConfig(),
+    operations,
+    undefined,
+    async (responseUrl, text) => {
+      posts.push({ responseUrl, text });
+    },
+  );
+  assert.deepEqual(operations.calls, [['update', 'devin-bridge-main', 0]]);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].responseUrl, fields.response_url);
+  assert.match(posts[0].text, /desiredCount=0/);
+});
+
+test('Slack /power supports an optional positional or named bot and rejects bad usage', async () => {
+  const services = { main: { name: 'svc-main' }, other: { name: 'svc-other' } };
+  for (const [text, expectedCalls] of [
+    ['off other', [['update', 'svc-other', 0]]],
+    ['on bot=main', [['update', 'svc-main', 1]]],
+  ]) {
+    const operations = fakeOperations();
+    const response = await handleEvent(signedSlackEvent(slackCommandFields(text)), makeSlackConfig(services), operations, NOW_MS);
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(operations.calls, expectedCalls);
+  }
+
+  for (const text of ['', 'restart', 'off missing', 'off constructor', 'off main extra']) {
+    const operations = fakeOperations();
+    const response = await handleEvent(signedSlackEvent(slackCommandFields(text)), makeSlackConfig(services), operations, NOW_MS);
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(operations.calls, []);
+  }
+});
+
+test('an async Slack power task reports AWS failure in the delayed slash response', async () => {
+  const operations = {
+    async describe() { throw new Error('boom'); },
+    async update() { throw new Error('boom'); },
+  };
+  const posts = [];
+  await performPowerTask(
+    { slackCommand: slackCommandFields('status') },
+    makeSlackConfig(),
+    operations,
+    undefined,
+    async (responseUrl, text) => {
+      posts.push({ responseUrl, text });
+    },
+  );
+  assert.equal(posts.length, 1);
+  assert.match(posts[0].text, /AWS operation failed/);
+});
+
+test('the delayed Slack response uses response_url with an ephemeral JSON message', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url, options });
+    return { ok: true, status: 200 };
+  };
+  try {
+    await postSlackResponseUrl('https://hooks.slack.test/commands/response', 'done');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://hooks.slack.test/commands/response');
+  assert.equal(calls[0].options.method, 'POST');
+  assert.deepEqual(JSON.parse(calls[0].options.body), {
+    response_type: 'ephemeral',
+    text: 'done',
+  });
+});
+
+test('loadConfig supports Slack-only control and still fails closed without either platform', () => {
+  const env = {
+    ECS_CLUSTER: 'cluster-arn',
+    SERVICES_JSON: '{"main":{"name":"svc-main"}}',
+    SLACK_SIGNING_SECRET_ARN: SLACK_SECRET_ARN,
+    SLACK_ALLOWED_USER_IDS: 'U123',
+    SLACK_ALLOWED_TEAM_IDS: 'T123',
+  };
+  const config = loadConfig(env);
+  assert.equal(config.publicKey, '');
+  assert.equal(config.slack.signingSecretArn, SLACK_SECRET_ARN);
+  assert.deepEqual([...config.slack.allowedUsers], ['U123']);
+  assert.throws(() => loadConfig({ ...env, SLACK_SIGNING_SECRET_ARN: '' }), /configure DISCORD_PUBLIC_KEY/);
+  assert.throws(() => loadConfig({ ...env, SLACK_ALLOWED_USER_IDS: '' }), /SLACK_ALLOWED_USER_IDS must not be empty/);
+  assert.throws(() => loadConfig({ ...env, SLACK_ALLOWED_TEAM_IDS: 'C123' }), /Slack team IDs/);
 });
 
 test('the asynchronous Lambda invoke request uses a valid SigV4 signature', () => {

@@ -37,7 +37,7 @@ def test_parse_text_name_of_40_chars_ok():
     assert parse_text("get " + "a" * 40)[-1] == "a" * 40
 
 
-@pytest.mark.parametrize("url", ["ftp://x", "javascript:x", "https://x y", "x.example/mcp", "https://" + "a" * 2000])
+@pytest.mark.parametrize("url", ["ftp://x", "http://example.com/mcp", "javascript:x", "https://x y", "x.example/mcp", "https://" + "a" * 2000])
 def test_parse_text_bad_urls(url):
     with pytest.raises(McpInputError):
         parse_text(f"add-http docs '{url}'")
@@ -150,3 +150,9 @@ def test_add_http_rejects_urls_with_secrets(url):
         parse_text(f"add-http docs '{url}'")
     assert "/mcp-add" in str(e.value)
     assert "abc" not in str(e.value) and "pw" not in str(e.value)
+
+
+@pytest.mark.parametrize("target", ["http://example.com/mcp", "HTTP://example.com/mcp"])
+def test_form_rejects_plaintext_http_targets(target):
+    with pytest.raises(McpInputError, match="https://"):
+        parse_form("docs", target, "", "")

@@ -1,5 +1,5 @@
 output "interactions_endpoint_url" {
-  description = "URL to paste into the Discord control application's Interactions Endpoint URL."
+  description = "URL to paste into the Discord control application's Interactions Endpoint URL or the Slack /power command Request URL."
   value       = "${trimsuffix(aws_apigatewayv2_stage.this.invoke_url, "/")}/interactions"
 }
 
