@@ -42,3 +42,23 @@ output "power_control_log_group_name" {
   description = "Power-control Lambda log group. Null when enable_power_control is false."
   value       = length(module.power_control) > 0 ? module.power_control[0].log_group_name : null
 }
+
+output "asset_distribution_id" {
+  description = "CloudFront distribution ID for private assets. Null when asset_bucket_name is null."
+  value       = length(aws_cloudfront_distribution.assets) > 0 ? aws_cloudfront_distribution.assets[0].id : null
+}
+
+output "asset_distribution_domain_name" {
+  description = "CloudFront domain name for private assets. Null when asset_bucket_name is null."
+  value       = length(aws_cloudfront_distribution.assets) > 0 ? aws_cloudfront_distribution.assets[0].domain_name : null
+}
+
+output "asset_signing_key_pair_id" {
+  description = "CloudFront public key ID used in signed asset URLs. Null when asset_bucket_name is null."
+  value       = length(aws_cloudfront_public_key.assets_signing) > 0 ? aws_cloudfront_public_key.assets_signing[0].id : null
+}
+
+output "asset_signing_key_secret_arn" {
+  description = "Secrets Manager ARN that must hold the PEM private key for asset URL signing. Null when asset_bucket_name is null."
+  value       = length(aws_secretsmanager_secret.cloudfront_assets_signing) > 0 ? aws_secretsmanager_secret.cloudfront_assets_signing[0].arn : null
+}

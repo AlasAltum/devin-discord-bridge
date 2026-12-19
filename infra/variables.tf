@@ -107,6 +107,43 @@ variable "log_retention_days" {
   default     = 30
 }
 
+variable "asset_bucket_name" {
+  description = "Existing private S3 bucket whose assets are distributed through CloudFront signed URLs. Null disables asset distribution."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.asset_bucket_name == null || can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.asset_bucket_name))
+    error_message = "asset_bucket_name must be a valid S3 bucket name."
+  }
+}
+
+variable "asset_bucket_region" {
+  description = "AWS region of asset_bucket_name. The existing asset bucket can be in a different region from the ECS deployment."
+  type        = string
+  default     = "us-east-1"
+
+  validation {
+    condition     = can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]$", var.asset_bucket_region))
+    error_message = "asset_bucket_region must look like us-east-1."
+  }
+}
+
+variable "cloudfront_assets_signing_public_key_pem" {
+  description = "PEM-encoded RSA public key CloudFront uses to verify signed asset URLs. Required when asset_bucket_name is set. This is public, not a secret; the matching private key belongs only in Secrets Manager."
+  type        = string
+  default     = null
+
+  validation {
+    condition = var.asset_bucket_name == null || try(
+      startswith(trimspace(var.cloudfront_assets_signing_public_key_pem), "-----BEGIN PUBLIC KEY-----") &&
+      endswith(trimspace(var.cloudfront_assets_signing_public_key_pem), "-----END PUBLIC KEY-----"),
+      false
+    )
+    error_message = "cloudfront_assets_signing_public_key_pem must be a PEM public key when asset_bucket_name is set."
+  }
+}
+
 variable "enable_power_control" {
   description = "Deploy an API Gateway and Lambda endpoint for a separate Discord control application with /power on|off|status."
   type        = bool

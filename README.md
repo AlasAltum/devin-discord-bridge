@@ -13,7 +13,7 @@ For the exact ordered bootstrap commands, see `AGENTS.md`.
 | Discord allowed user IDs | no | Discord: Settings, Advanced, Developer Mode on; right-click your name, Copy User ID | `bots.<key>.allowed_user_ids` (list of numeric strings). Optional `allowed_guild_ids` and `allowed_channel_ids` (server and channel IDs, copied the same way). Become `DISCORD_ALLOWED_USER_IDS`, `DISCORD_ALLOWED_GUILD_IDS`, `DISCORD_ALLOWED_CHANNEL_IDS` | Validation fails. An empty allow-list never starts: it fails closed |
 | Devin credential | yes | Run `devin auth login` on your machine, then copy the value of `windsurf_api_key` from `~/.local/share/devin/credentials.toml`. There is no standalone API key. Never paste it into Discord | `devin_credential` in `infra/terraform.tfvars`, or `TF_VAR_devin_credential`. Becomes `DEVIN_CREDENTIAL`, which the entrypoint writes to the credentials file | Validation fails; the container refuses to start without it |
 | AWS credentials of whoever runs Terraform | yes (never in files) | Terraform and the aws CLI use the standard AWS credential chain. Supported: an IAM role on the machine running Terraform (EC2 instance profile, CodeBuild, CI) with no profile and no keys; `aws sso login --profile <name>` plus `aws_profile`; or the `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` environment variables | Required `aws_region`, optional `aws_profile` (default `null`). Access keys are NOT put into Terraform files, NOT stored in the container and NOT needed by the bot at runtime | Terraform fails to authenticate |
-| Deployer permissions | n/a | The deployer principal needs VPC/EC2 networking, ECS, ECR, EFS, IAM roles and policies, Secrets Manager, CloudWatch Logs and S3 | n/a | `terraform apply` fails with AccessDenied |
+| Deployer permissions | n/a | The deployer principal needs VPC/EC2 networking, ECS, ECR, EFS, IAM roles and policies, Secrets Manager, CloudWatch Logs, S3 and, when asset distribution is enabled, CloudFront | n/a | `terraform apply` fails with AccessDenied |
 | State bucket name | no | Choose a globally unique name (3-63 characters: lowercase letters, digits, hyphens) | `state_bucket_name` in `bootstrap/terraform.tfvars`, then `bucket` in `bootstrap/backend.hcl` and `infra/backend.hcl` | Validation fails |
 | Name prefix, bot key, repository, model | no | Your choice. Bot key: 1-20 characters of `a-z0-9-`. Repository (`repo_url`): the default repository for direct messages, an https URL without `@`. Each server channel gets its own repository with `!enable` | `name_prefix` (default `devin-bridge`); `bots.<key>.repo_url`; `bots.<key>.devin_model` (default `swe-2-1-high`). Optional per-bot switch `bots.<key>.enable_shell_command` (default `true`, no secret; becomes `ENABLE_SHELL_COMMAND`) | `repo_url` has no default and fails validation; the container exits if the clone fails |
 | GitHub token (optional) | yes | Only for private repositories or pushing; also used by `gh`. A fine-grained token with Contents read (and write, to push) on that repository | `github_tokens` map (key = bot key) or `TF_VAR_github_tokens`. Becomes `GITHUB_TOKEN` | Public repositories work without it |
@@ -98,6 +98,29 @@ Setup:
 The endpoint stays available when the Fargate task is stopped because API Gateway and Lambda have no idle compute cost. The Lambda verifies the Discord signature before parsing the interaction, then applies the user and guild allow-lists.
 
 Terraform drift: `/power` changes `desiredCount` outside Terraform. A later `terraform apply` applies `service_desired_count` again and can start or stop the service. When applying while the service should remain off, use `terraform apply -var service_desired_count=0` explicitly.
+
+## Private asset distribution
+
+Setting `asset_bucket_name` distributes an existing private S3 bucket through a new CloudFront distribution. Terraform does not create or import the bucket. It creates Origin Access Control, a bucket policy that lets only that distribution read objects, a trusted key group, and a Secrets Manager secret for the URL-signing private key. It also enforces all four S3 Public Access Block settings on the bucket (`skip_destroy` leaves them enabled during teardown). The cache behavior requires signed URLs and HTTPS only; unsigned object requests are rejected before CloudFront serves either cached or origin content. The managed CachingOptimized cache policy keeps signature query parameters out of the cache key, so different signed URLs for one object still share the cache. Because the distribution uses the default `*.cloudfront.net` certificate, CloudFront forces its viewer security policy to TLS 1.0 regardless of the configured value. Enforcing TLS 1.2 requires a custom domain and an ACM certificate, neither of which this optional configuration currently provisions.
+
+A signed URL is a bearer credential: anyone who possesses it can use it until it expires. It controls who may download, but cannot prevent a recipient from copying or redistributing the downloaded model. Sign URLs only after your application has checked authentication and license entitlement, and keep expiration short. Signed cookies are the better variant when one authorization covers many files.
+
+The public key is not a secret and goes in `infra/terraform.tfvars`. The private key must never go into Terraform state. Generate the pair outside Terraform, for example:
+```bash
+umask 077
+openssl genrsa -out /tmp/cloudfront-assets-signing-private.pem 2048
+openssl rsa -in /tmp/cloudfront-assets-signing-private.pem \
+  -pubout -out /tmp/cloudfront-assets-signing-public.pem
+```
+Copy the contents of the public key file into `cloudfront_assets_signing_public_key_pem`, set `asset_bucket_name` and `asset_bucket_region`, then apply. After the apply, store the private key in the created secret and remove the local private key:
+```bash
+SECRET=$(terraform -chdir=infra output -raw asset_signing_key_secret_arn)
+REGION=$(printf '%s' "$SECRET" | cut -d: -f4)
+aws secretsmanager put-secret-value --region "$REGION" --secret-id "$SECRET" \
+  --secret-string file:///tmp/cloudfront-assets-signing-private.pem
+rm /tmp/cloudfront-assets-signing-private.pem /tmp/cloudfront-assets-signing-public.pem
+```
+Every bot task role receives `secretsmanager:GetSecretValue` only on that signing-key secret while asset distribution is enabled. The application or agent that signs URLs needs the private key from that secret, the `asset_signing_key_pair_id` output and the `asset_distribution_domain_name` output. CloudFront signed URLs support RSA 2048 keys. Rotate the pair by generating a replacement, updating the public key in Terraform, applying, storing the replacement private key and deleting the old local copies; plan the overlap explicitly because replacing the public key invalidates URLs signed by the old key.
 
 ## How the bot listens
 - **Mention required.** In a server channel the bot only reads messages that start with an @mention of it, for example `@bot !status` or `@bot fix the failing test`. Everything else is ignored, so normal conversation in the channel never reaches Devin. Direct messages need no mention.
@@ -243,7 +266,7 @@ existing_subnet_ids = ["subnet-0123456789abcdef0"] # at most one per availabilit
 
 ## Cost
 
-Per bot: one Fargate task (default 1 vCPU, 4 GiB), one EFS file system, secrets and logs. Each task with a public IPv4 address is billed for that address (about 0.005 USD per hour at the time of writing). Only with `enable_nat_gateway = true`: one NAT gateway with an Elastic IP, billed hourly plus per GB, which is then the largest fixed cost. Use `az_count = 1` to reduce subnets. Optional power control adds one HTTP API, one small Lambda function and logs; these are request-billed with no meaningful idle cost.
+Per bot: one Fargate task (default 1 vCPU, 4 GiB), one EFS file system, secrets and logs. Each task with a public IPv4 address is billed for that address (about 0.005 USD per hour at the time of writing). Only with `enable_nat_gateway = true`: one NAT gateway with an Elastic IP, billed hourly plus per GB, which is then the largest fixed cost. Use `az_count = 1` to reduce subnets. Optional power control adds one HTTP API, one small Lambda function and logs; these are request-billed with no meaningful idle cost. Optional asset distribution adds CloudFront request and data-transfer cost plus one secret; there is no meaningful idle cost.
 
 ## Operations
 
@@ -278,7 +301,7 @@ The commands are in step 11 of `AGENTS.md`.
 
 ## Not implemented
 
-An EC2 fallback is not implemented because Fargate is sufficient.
+An EC2 fallback is not implemented because Fargate is sufficient. The private-asset Terraform creates the CloudFront distribution and signing-key infrastructure, but not the application logic that authenticates users, checks licenses and signs URLs. A custom domain and ACM certificate for enforcing TLS 1.2 on CloudFront viewer connections are also not implemented.
 
 ## Not verified
 

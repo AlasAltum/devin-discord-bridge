@@ -17,6 +17,7 @@ Read `README.md` for architecture, security and commands. This file is the exact
 - Never print, log, echo or commit a secret. Never paste secrets in Discord.
 - `devin_credential`, `discord_bot_tokens` and `github_tokens` go only into `infra/terraform.tfvars` (git-ignored) or the environment variables `TF_VAR_devin_credential`, `TF_VAR_discord_bot_tokens` (JSON map), `TF_VAR_github_tokens`.
 - The optional control application's Discord bot token is never put into Terraform files or AWS. `scripts/register-power-command.py` prompts for it, or reads `DISCORD_CONTROL_BOT_TOKEN` for the one registration call.
+- The CloudFront asset-signing private key is never put into Terraform files or Terraform state. Only the public key goes in `cloudfront_assets_signing_public_key_pem`; the private key goes directly into the Secrets Manager secret named by `asset_signing_key_secret_arn`.
 - `*.tfvars`, `backend.hcl`, `.env*` and `*.tfstate*` are git-ignored. Only `*.example` files are committed.
 - Terraform state holds the secret values. The state bucket is private and encrypted; keep it that way.
 - Do not print `terraform output -json` of anything other than the non-secret outputs named below.
@@ -138,6 +139,9 @@ Infra (`infra/variables.tf`):
 | `image_tag` | `latest` | Image tag deployed |
 | `service_desired_count` | `1` | Tasks per bot; `0` for the first apply. `/power` mutates this outside Terraform, so later applies set it again |
 | `log_retention_days` | `30` | CloudWatch Logs retention |
+| `asset_bucket_name` | `null` | Existing private S3 asset bucket distributed through CloudFront signed URLs; `null` disables asset distribution |
+| `asset_bucket_region` | `us-east-1` | Region of `asset_bucket_name`; may differ from `aws_region` |
+| `cloudfront_assets_signing_public_key_pem` | `null` | PEM public key CloudFront uses to verify signed asset URLs; required when `asset_bucket_name` is set, not a secret |
 | `enable_power_control` | `false` | `true`: deploy the API Gateway + Lambda `/power` controller for a separate Discord control application |
 | `power_control_discord_public_key` | `null` | 64-character hex public key of the control application; required with `enable_power_control = true`, not a secret |
 | `power_control_allowed_user_ids` | `[]` | Numeric Discord user IDs allowed to use `/power`; non-empty when enabled, independent of `bots.<key>.allowed_user_ids` |
@@ -150,7 +154,7 @@ Infra (`infra/variables.tf`):
 
 `bots.<key>` (key: 1-20 chars of `a-z0-9-`): `repo_url` (https, no `@`), `allowed_user_ids` (list of numeric strings, non-empty), `devin_model` (`swe-2-1-high`), `allowed_guild_ids` (`[]`), `allowed_channel_ids` (`[]`), `cpu` (`1024`), `memory` (`4096`), `task_role_managed_policy_arns` (`[]`, at most 10 IAM managed policy ARNs attached to the task role), `task_role_inline_policy_json` (`null`, JSON policy document added inline to the task role), `enable_shell_command` (`true`, enables the `!shell` Discord command; set `false` to disable it). The two task role settings extend what Devin can do in AWS; the default is nothing extra. See README, "IAM permissions of the agent".
 
-Infra outputs: `ecr_repository_url`, `cluster_name`, `service_names`, `log_group_names`, `task_role_arns`, `private_subnet_ids`, `nat_public_ip`, `power_control_interactions_url`, `power_control_log_group_name`. Bootstrap outputs: `state_bucket_name`, `state_bucket_arn`.
+Infra outputs: `ecr_repository_url`, `cluster_name`, `service_names`, `log_group_names`, `task_role_arns`, `private_subnet_ids`, `nat_public_ip`, `power_control_interactions_url`, `power_control_log_group_name`, `asset_distribution_id`, `asset_distribution_domain_name`, `asset_signing_key_pair_id`, `asset_signing_key_secret_arn`. Bootstrap outputs: `state_bucket_name`, `state_bucket_arn`.
 
 Container environment (set by Terraform, read by `docker/entrypoint.sh` and `bridge/config.py`):
 

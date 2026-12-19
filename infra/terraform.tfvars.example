@@ -19,6 +19,18 @@ devin_credential = "REPLACE_ME"
 # existing_subnet_ids = ["subnet-REPLACE_ME"] # at most one per availability zone
 # Needed only when those subnets route to an internet gateway and have no NAT gateway:
 # assign_public_ip    = true
+
+# Optional: distribute an existing private S3 asset bucket through CloudFront signed URLs.
+# The public key is not a secret. Generate the pair outside Terraform, put the public key here,
+# and store the private key in the Secrets Manager secret whose ARN Terraform outputs.
+# asset_bucket_name   = "REPLACE_ME"
+# asset_bucket_region = "us-east-1"
+# cloudfront_assets_signing_public_key_pem = <<-EOT
+# -----BEGIN PUBLIC KEY-----
+# REPLACE_ME
+# -----END PUBLIC KEY-----
+# EOT
+
 # One entry per key in `bots` below.
 discord_bot_tokens = {
   example = "REPLACE_ME"
